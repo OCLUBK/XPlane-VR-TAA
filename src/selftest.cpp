@@ -1,0 +1,151 @@
+// Headset-free test of taa.dll. A fake game ray-casts a hard-edged two-depth scene
+// with one sample per pixel; the result the "runtime" receives is compared with a
+// 64-sample reference. usage: selftest still|move [w h]   (settings come from taa.ini)
+#include <windows.h>
+#include <d3d11.h>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#define XR_USE_PLATFORM_WIN32
+#define XR_USE_GRAPHICS_API_D3D11
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+#include <openxr/openxr_loader_negotiation.h>
+#include "world.h"
+
+static int W = 320, H = 256;       // per eye
+static ID3D11Device* dev; static ID3D11DeviceContext* ctx; static ID3D11Texture2D *eye[3], *dep[3], *stage;
+static uint32_t cur[2]; static int out[2]; static XrTime now = 1000000000;
+static const XrFovf kFov[2] = {{-0.80f, 0.70f, 0.75f, -0.80f}, {-0.70f, 0.80f, 0.75f, -0.80f}};
+static XrPosef pose[2]; static std::vector<uint8_t> got; static int bad = 0; static bool grab = false; static uint32_t lastRel; static bool keep = false;
+
+#define F(n) static XrResult XRAPI_CALL n
+F(rDI)(XrInstance) { return XR_SUCCESS; }
+F(rCS)(XrInstance, const XrSessionCreateInfo*, XrSession* s) { *s = (XrSession)1; return XR_SUCCESS; }
+F(rDS)(XrSession) { return XR_SUCCESS; }
+F(rCSc)(XrSession, const XrSwapchainCreateInfo* c, XrSwapchain* s) { *s = (XrSwapchain)(uintptr_t)(c->usageFlags & XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT ? 2 : 1); return XR_SUCCESS; }
+F(rDSc)(XrSwapchain) { return XR_SUCCESS; }
+F(rEn)(XrSwapchain s, uint32_t cap, uint32_t* n, XrSwapchainImageBaseHeader* h) { *n = 3; if (cap) for (int i = 0; i < 3; ++i) ((XrSwapchainImageD3D11KHR*)h)[i].texture = (uintptr_t)s == 2 ? dep[i] : eye[i]; return XR_SUCCESS; }
+F(rAq)(XrSwapchain s, const XrSwapchainImageAcquireInfo*, uint32_t* i) { int k = (int)(uintptr_t)s - 1; if (out[k]++) ++bad; cur[k] = (cur[k] + 1) % 3; *i = cur[k]; return XR_SUCCESS; }
+F(rRl)(XrSwapchain s, const XrSwapchainImageReleaseInfo*) { int k = (int)(uintptr_t)s - 1; if (--out[k]) ++bad; if (k == 0) lastRel = cur[0]; return XR_SUCCESS; }
+F(rWf)(XrSession, const XrFrameWaitInfo*, XrFrameState* f) { now += 11111111; f->predictedDisplayTime = now; return XR_SUCCESS; }
+F(rLv)(XrSession, const XrViewLocateInfo*, XrViewState*, uint32_t, uint32_t* n, XrView* v) { *n = 2; for (int e = 0; e < 2; ++e) { v[e].fov = kFov[e]; v[e].pose = pose[e]; } return XR_SUCCESS; }
+F(rEf)(XrSession, const XrFrameEndInfo* e) {
+    if (out[0] || out[1]) ++bad;                                  // everything must be released by now
+    auto* p = (const XrCompositionLayerProjection*)e->layers[0];
+    static int n = 0; if (++n > 5) for (int k = 0; k < 2; ++k) if (memcmp(&p->views[k].fov, &kFov[k], sizeof(XrFovf)) || !p->views[k].next == keep) ++bad;   // unshifted FOV; depth removed, or kept for VectorXR
+    if (grab) {
+        ctx->CopyResource(stage, eye[lastRel]); D3D11_MAPPED_SUBRESOURCE m; ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m);
+        got.resize(W * 2 * H); for (int y = 0; y < H; ++y) for (int x = 0; x < W * 2; ++x) got[y * W * 2 + x] = ((uint8_t*)m.pData)[y * m.RowPitch + x * 4 + 1]; ctx->Unmap(stage, 0);
+    }
+    return XR_SUCCESS;
+}
+F(rG)(XrInstance, const char* n, PFN_xrVoidFunction* f) {
+#define M(a, b) if (!strcmp(n, a)) { *f = (PFN_xrVoidFunction)b; return XR_SUCCESS; }
+    M("xrDestroyInstance", rDI) M("xrCreateSession", rCS) M("xrDestroySession", rDS) M("xrCreateSwapchain", rCSc) M("xrDestroySwapchain", rDSc) M("xrEnumerateSwapchainImages", rEn)
+    M("xrAcquireSwapchainImage", rAq) M("xrReleaseSwapchainImage", rRl) M("xrWaitFrame", rWf) M("xrLocateViews", rLv) M("xrEndFrame", rEf) return XR_ERROR_FUNCTION_UNSUPPORTED; }
+F(rCr)(const XrInstanceCreateInfo*, const XrApiLayerCreateInfo*, XrInstance* i) { *i = (XrInstance)1; return XR_SUCCESS; }
+
+// Scene: a slatted panel 0.7 m away in front of a slanted checker wall 20 m away.
+struct Cam { float yaw, x, y; double z; };      // wall camera when the aircraft itself moves
+static bool fly = false; static Cam wcam[2];
+static float shade(const XrPosef& p, float tx, float ty, float* invz) {
+    float a = 2 * asinf(p.orientation.y), c = cosf(a), s = sinf(a), dx = c * tx - s, dz = -s * tx - c, dy = ty;   // yaw only
+    float k = (-0.7f - p.position.z) / dz, x = p.position.x + dx * k, y = p.position.y + dy * k;
+    float u = x * .94f + y * .34f; float fr = u / .11f - floorf(u / .11f);
+    if (y < 0 && fr < .55f) { *invz = 1 / k; float g = y / .045f + x * .8f; return (g - floorf(g)) < .5f ? .70f : .12f; }
+    if (fly) { const Cam& w = wcam[&p == &pose[1] || p.position.x == pose[1].position.x]; c = cosf(w.yaw); s = sinf(w.yaw); dx = c * tx - s; dz = -s * tx - c; k = (-20.f - (float)w.z) / dz; x = w.x + dx * k; y = w.y + dy * k; *invz = 1 / k; }
+    else { k = (-20.f - p.position.z) / dz; x = p.position.x + dx * k; y = p.position.y + dy * k; *invz = 1 / k; }
+    int q = (int)floorf((x * .97f + y * .24f) / 1.3f) + (int)floorf((y * .97f - x * .24f) / 1.3f); return q & 1 ? .85f : .25f;
+}
+static uint8_t srgb(float l) { return (uint8_t)(255 * (l <= .0031308f ? 12.92f * l : 1.055f * powf(l, 1 / 2.4f) - .055f) + .5f); }
+static void tb(const XrFovf& f, float* l, float* t, float* w, float* h) { *l = tanf(f.angleLeft); *t = tanf(f.angleUp); *w = tanf(f.angleRight) - *l; *h = tanf(f.angleDown) - *t; }
+
+int main(int argc, char** argv) {
+    fly = argc > 1 && !strncmp(argv[1], "fly", 3); bool move = fly || (argc > 1 && !strcmp(argv[1], "move"));
+    bool late = argc > 1 && strstr(argv[1], "late"), nohead = argc > 1 && strstr(argv[1], "nohead"), noplug = argc > 1 && strstr(argv[1], "noplug");
+    TaaShare* sh = fly && !noplug ? taaOpenShare() : nullptr; Rt prevV; double ax = 0; if (argc > 3) { W = atoi(argv[2]); H = atoi(argv[3]); }
+    bool big = W > 2000;            // timing only
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) return 2;
+    D3D11_TEXTURE2D_DESC d{}; d.Width = W * 2; d.Height = H; d.MipLevels = d.ArraySize = 1; d.SampleDesc.Count = 1; d.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    D3D11_TEXTURE2D_DESC z = d; z.Format = DXGI_FORMAT_R32_TYPELESS; z.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    if (getenv("NO_SAMPLE")) { d.BindFlags = D3D11_BIND_RENDER_TARGET; z.BindFlags = D3D11_BIND_DEPTH_STENCIL; z.Format = DXGI_FORMAT_D32_FLOAT; }
+    for (int i = 0; i < 3; ++i) if (FAILED(dev->CreateTexture2D(&d, nullptr, &eye[i])) || FAILED(dev->CreateTexture2D(&z, nullptr, &dep[i]))) return 3;
+    D3D11_TEXTURE2D_DESC st = d; st.Usage = D3D11_USAGE_STAGING; st.BindFlags = 0; st.CPUAccessFlags = D3D11_CPU_ACCESS_READ; dev->CreateTexture2D(&st, nullptr, &stage);
+    HMODULE m = LoadLibraryA("taa.dll"); if (!m) { puts("taa.dll not loaded"); return 4; }
+    auto neg = (PFN_xrNegotiateLoaderApiLayerInterface)GetProcAddress(m, "xrNegotiateLoaderApiLayerInterface"); if (!neg) return 5;
+    XrNegotiateLoaderInfo li{XR_LOADER_INTERFACE_STRUCT_LOADER_INFO, 1, sizeof(li), 1, 1, XR_MAKE_VERSION(1, 0, 0), XR_MAKE_VERSION(1, 1, 0)};
+    XrNegotiateApiLayerRequest rq{XR_LOADER_INTERFACE_STRUCT_API_LAYER_REQUEST, 1, sizeof(rq)}; if (XR_FAILED(neg(&li, "XR_APILAYER_XPTAA", &rq))) return 6;
+    XrApiLayerNextInfo ni{XR_LOADER_INTERFACE_STRUCT_API_LAYER_NEXT_INFO, 1, sizeof(ni), "XR_APILAYER_XPTAA", rG, rCr, nullptr}, vx{XR_LOADER_INTERFACE_STRUCT_API_LAYER_NEXT_INFO, 1, sizeof(vx), "XR_APILAYER_DIENERTECH_VECTORXR", rG, rCr, nullptr};
+    if ((keep = getenv("FAKE_VECTORXR") != nullptr)) ni.next = &vx;
+    XrApiLayerCreateInfo ci{XR_LOADER_INTERFACE_STRUCT_API_LAYER_CREATE_INFO, 1, sizeof(ci), nullptr, "", &ni};
+    XrInstanceCreateInfo ic{XR_TYPE_INSTANCE_CREATE_INFO}; strcpy_s(ic.applicationInfo.applicationName, "selftest"); XrInstance inst; if (XR_FAILED(rq.createApiLayerInstance(&ic, &ci, &inst))) return 7;
+#define L(T, v, n) T v; if (XR_FAILED(rq.getInstanceProcAddr(inst, n, (PFN_xrVoidFunction*)&v))) return 8;
+    L(PFN_xrCreateSession, cs, "xrCreateSession") L(PFN_xrCreateSwapchain, csc, "xrCreateSwapchain") L(PFN_xrEnumerateSwapchainImages, en, "xrEnumerateSwapchainImages") L(PFN_xrAcquireSwapchainImage, aq, "xrAcquireSwapchainImage")
+    L(PFN_xrReleaseSwapchainImage, rl, "xrReleaseSwapchainImage") L(PFN_xrWaitFrame, wf, "xrWaitFrame") L(PFN_xrLocateViews, lv, "xrLocateViews") L(PFN_xrEndFrame, ef, "xrEndFrame") L(PFN_xrDestroySession, ds, "xrDestroySession") L(PFN_xrDestroyInstance, xi, "xrDestroyInstance")
+    XrGraphicsBindingD3D11KHR gb{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR, nullptr, dev}; XrSessionCreateInfo sc{XR_TYPE_SESSION_CREATE_INFO, &gb}; XrSession s; cs(inst, &sc, &s);
+    XrSwapchain c1, c2; XrSwapchainCreateInfo w{XR_TYPE_SWAPCHAIN_CREATE_INFO}; w.width = W * 2; w.height = H; w.arraySize = w.sampleCount = 1; w.usageFlags = 0x11; w.format = 29; csc(s, &w, &c1); w.usageFlags = 0x12; w.format = 40; csc(s, &w, &c2);
+    XrSwapchainImageD3D11KHR im[3] = {{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR}, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR}, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR}}; uint32_t n; en(c1, 3, &n, (XrSwapchainImageBaseHeader*)im); en(c2, 3, &n, (XrSwapchainImageBaseHeader*)im);
+
+    const float nearZ = 437686.f, farZ = 0.00840396f;
+    std::vector<uint32_t> px(W * 2 * H); std::vector<float> dz(W * 2 * H); std::vector<uint8_t> prevGot;
+    double eRaw = 0, eTaa = 0, fRaw = 0, fTaa = 0; int cnt = 0, frames = big ? 400 : 96; std::vector<uint8_t> raw, prevRaw;
+    for (int f = 0; f < frames; ++f) {
+        if (argc > 2 && !strcmp(argv[2], "toggle") && (f == 45 || f == 75)) { FILE* o; fopen_s(&o, "taa.ini", "w"); fprintf(o, "enabled=%d\n", f == 75); fclose(o); }
+        float t = f * .033f, yaw = move ? .06f * sinf(t * 1.7f) : 0;
+        for (int e = 0; e < 2; ++e) { pose[e].orientation = {0, sinf(yaw / 2), 0, cosf(yaw / 2)}; pose[e].position = {(e ? .03f : -.03f) + (move ? .05f * sinf(t * 2.1f) : 0), move ? .03f * sinf(t * 1.3f) : 0, move ? .02f * sinf(t) : 0}; }
+        if (strstr(argv[1], "menu")) { static TaaShare* ms = taaOpenShare(); if (f == 5) ms->wantActive = 1; if (f == 9) { if (ms->active != 1) ++bad; ms->wantActive = 2; ms->wantSharp = 1; } if (f == 30 && (ms->active != 2 || ms->frames < 15 || ms->noDepth)) ++bad; }
+        TaaSample smp{};
+        if (fly) {      // aircraft: 6 m/s sideways with uneven frame times, turning; seat turned 11 degrees in the aircraft
+            ax += 6 * .033 * (1 + .4 * sin(f * 1.9)); const double dg = 57.29577951308232; double psi = 4 * sin(t * .9);
+            Rt A = fromEuler(psi, 0, 0, ax, 0, .3 * sin(t)), S = fromEuler(-11, 0, 0, .3, .5, -.4), Hd = headOf(pose[0], pose[1]), V = nohead ? mul(A, S) : mul(mul(A, S), Hd);
+            for (int e = 0; e < 2; ++e) { const XrPosef& q = pose[e]; Rt E = mul(mul(A, S), fromQuat(0, q.orientation.y, 0, q.orientation.w, q.position.x, q.position.y, q.position.z)); wcam[e] = {(float)atan2(E.R[0][2], E.R[0][0]), (float)E.t[0], (float)E.t[1], E.t[2]}; }
+            if (late) std::swap(V, prevV);      // camera values one frame behind
+            smp.pos[0] = A.t[0]; smp.pos[1] = A.t[1]; smp.pos[2] = A.t[2]; smp.psi = (float)psi; for (int i = 0; i < 3; ++i) smp.cam[i] = (float)V.t[i];
+            smp.camPsi = (float)(-atan2(V.R[0][2], V.R[0][0]) * dg); smp.vel[0] = 6; smp.radius = 5; if (strstr(argv[1], "bad")) { smp.pos[0] = -smp.pos[0]; smp.cam[0] = -smp.cam[0]; }
+            if (sh && !late) taaPublish(sh, smp);
+        }
+        XrFrameState fs{XR_TYPE_FRAME_STATE}; wf(s, nullptr, &fs); XrView v[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}; XrViewState vs{XR_TYPE_VIEW_STATE};
+        XrViewLocateInfo l{XR_TYPE_VIEW_LOCATE_INFO}; l.displayTime = fs.predictedDisplayTime; lv(s, &l, &vs, 2, &n, v); if (sh && late) taaPublish(sh, smp);
+        if (!big || f == 0) for (int e = 0; e < 2; ++e) {
+            float a, b, tw, th; tb(v[e].fov, &a, &b, &tw, &th);
+            for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+                float iz, c = shade(v[e].pose, a + (x + .5f) / W * tw, b + (y + .5f) / H * th, &iz); uint32_t g = srgb(c); int o = y * W * 2 + e * W + x;
+                px[o] = 0xFF000000u | g * 0x010101u; dz[o] = (iz - 1 / nearZ) / (1 / farZ - 1 / nearZ);
+            }
+        }
+        uint32_t i; aq(c1, nullptr, &i); if (!big || f < 3) ctx->UpdateSubresource(eye[i], 0, nullptr, px.data(), W * 8, 0); rl(c1, nullptr);
+        aq(c2, nullptr, &i); if (!big || f < 3) ctx->UpdateSubresource(dep[i], 0, nullptr, dz.data(), W * 8, 0); rl(c2, nullptr);
+        XrCompositionLayerDepthInfoKHR di[2]; XrCompositionLayerProjectionView pv[2];
+        for (int e = 0; e < 2; ++e) {
+            di[e] = {XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR}; di[e].subImage.swapchain = c2; di[e].subImage.imageRect = {{e * W, 0}, {W, H}}; di[e].maxDepth = 1; di[e].nearZ = nearZ; di[e].farZ = farZ;
+            pv[e] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, &di[e]}; pv[e].fov = v[e].fov; pv[e].pose = v[e].pose; pv[e].subImage.swapchain = c1; pv[e].subImage.imageRect = di[e].subImage.imageRect;
+        }
+        XrCompositionLayerProjection pl{XR_TYPE_COMPOSITION_LAYER_PROJECTION}; pl.space = (XrSpace)7; pl.viewCount = 2; pl.views = pv; const XrCompositionLayerBaseHeader* ls[1] = {(XrCompositionLayerBaseHeader*)&pl};
+        XrFrameEndInfo ee{XR_TYPE_FRAME_END_INFO}; ee.displayTime = fs.predictedDisplayTime; ee.layerCount = 1; ee.layers = ls;
+        grab = !big && f >= 40; ef(s, &ee); if (big) { ctx->Flush(); Sleep(4); }
+        if (!grab) continue;
+        // Raw comparison image: same pose, one unshifted sample per pixel (what TAA-off looks like).
+        raw.resize(W * 2 * H); bool ref = f % 4 == 0;
+        for (int e = 0; e < 2; ++e) {
+            float a, b, tw, th, iz; tb(kFov[e], &a, &b, &tw, &th);
+            for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+                int o = y * W * 2 + e * W + x; raw[o] = srgb(shade(pose[e], a + (x + .5f) / W * tw, b + (y + .5f) / H * th, &iz));
+                if (!ref || x < 8 || y < 8 || x >= W - 8 || y >= H - 8) continue;
+                float r = 0; for (int q = 0; q < 64; ++q) r += sqrtf(shade(pose[e], a + (x + (q % 8 + .5f) / 8) / W * tw, b + (y + (q / 8 + .5f) / 8) / H * th, &iz));
+                r /= 64; float g = srgb(r * r); eRaw += (raw[o] - g) * (raw[o] - g); eTaa += (got[o] - g) * (got[o] - g); ++cnt;
+            }
+        }
+        if (!prevGot.empty()) for (size_t o = 0; o < got.size(); ++o) { fRaw += abs(raw[o] - prevRaw[o]); fTaa += abs(got[o] - prevGot[o]); }
+        prevGot = got; prevRaw = raw;
+        if (f == frames - 4) {   // left halves of raw | taa, as PGM
+            FILE* o; fopen_s(&o, "compare.pgm", "wb"); fprintf(o, "P5\n%d %d\n255\n", W * 2, H); for (int y = 0; y < H; ++y) { fwrite(&raw[y * W * 2], 1, W, o); fwrite(&got[y * W * 2], 1, W, o); } fclose(o);
+        }
+    }
+    ds(s); xi(inst);
+    if (big) printf("%s %dx%d per eye: protocol errors %d (timing is in taa.log)\n", argv[1], W, H, bad);
+    else printf("%s: RMS error vs reference: no-AA %.2f, layer output %.2f | frame-to-frame change: no-AA %.3f, layer output %.3f | protocol errors %d\n", argv[1], sqrt(eRaw / cnt), sqrt(eTaa / cnt), fRaw / got.size() / (frames - 41), fTaa / got.size() / (frames - 41), bad);
+    return bad ? 1 : 0;
+}

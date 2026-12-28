@@ -1,0 +1,8 @@
+# build and test output (logs can contain your Windows user name)
+/obj/
+/bin/*
+!/bin/taa.ini
+/test/*
+!/test/order/
+/test/order/*
+!/test/order/runtime.json
