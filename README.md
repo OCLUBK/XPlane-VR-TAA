@@ -63,6 +63,7 @@ To uninstall, delete the folder and change the two settings back.
 - While the plugin is loaded, depth is used for TAA (and by VectorXR, if you use it) and not passed on to the headset software. If you rely on depth-based reprojection in your headset software, you will lose it.
 - Use VectorXR or OFXR Bridge, not both at the same time. Running both is untested.
 - If you use VectorXR's own sharpening as well, turn one of the two down, or the picture can look harsh.
+- One user reports good results with this plugin's sharpness at 100% and X-Plane's own sharpening off. If the picture looks harsh, turn it down.
 - The fix for see-through parts goes by how the picture moves, so it can miss plain areas such as clear sky, and may occasionally pick wrong on cockpit parts.
 - VR only. It does nothing on the monitor.
 
@@ -74,6 +75,7 @@ To uninstall, delete the folder and change the two settings back.
 
 - Steam Frame with an RTX 3090
 - Quest 3 with VectorXR
+- Quest 3 with Virtual Desktop and an RTX 4070 Ti
 - Pimax Light
 
 **Being looked into:** one user with an HP Reverb G2 (Oasis driver, SteamVR) and an RX 7900 XTX saw blurry scenery when moving their head in the EC135 helicopter. They tried a test version of 1.2 and found it much better. The rotor disc explains part of the blur, but the full cause isn't confirmed.
