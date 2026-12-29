@@ -22,7 +22,8 @@ It works in the cockpit and in flight. The plugin tracks both your head and the 
 - Sharper fine detail. Lines thinner than a pixel, such as power lines, antennas, fences and distant runway markings, could fade or disappear in 1.2. They now hold up much better, though they can still soften a little in fast movement.
 - Why it happened: a very thin line falls between the pixels in some frames. When that happened, the step that prevents ghosting took it for something that had moved away and erased it. The plugin now recognises thin lines and keeps them.
 - Shorter trails behind moving objects while your head or the aircraft is moving.
-- It costs about the same GPU time. Very small panel text may shimmer slightly more. If it bothers you, lower the sharpness a little. Version 1.2 is still available if you prefer it.
+- Your old sharpness setting may now be too strong. This version keeps more detail on its own, so try turning the sharpness down if the picture looks harsh or small panel text shimmers. I went from 97% to 47% myself. You can change it in the VR panel while you fly.
+- It costs about the same GPU time. Version 1.2 is still available if you prefer it.
 
 ## New in 1.2
 
@@ -70,7 +71,7 @@ To uninstall, delete the folder and change the two settings back.
 - While the plugin is loaded, depth is used for TAA (and by VectorXR, if you use it) and not passed on to the headset software. If you rely on depth-based reprojection in your headset software, you will lose it.
 - Use VectorXR or OFXR Bridge, not both at the same time. Running both is untested.
 - If you use VectorXR's own sharpening as well, turn one of the two down, or the picture can look harsh.
-- One user reports good results with this plugin's sharpness at 100% and X-Plane's own sharpening off. If the picture looks harsh, turn it down.
+- One user reported good results with X-Plane's own sharpening off and this plugin's sharpness at 100%. That was before version 1.3, which needs less, so start lower.
 - The fix for see-through parts goes by how the picture moves, so it can miss plain areas such as clear sky, and may occasionally pick wrong on cockpit parts.
 - VR only. It does nothing on the monitor.
 
