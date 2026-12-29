@@ -56,15 +56,26 @@ To uninstall, delete the folder and change the two settings back.
 - While the plugin is loaded, depth is used for TAA (and by VectorXR, if you use it) and not passed on to the headset software. If you rely on depth-based reprojection in your headset software, you will lose it.
 - Use VectorXR or OFXR Bridge, not both at the same time. Running both is untested.
 - If you use VectorXR's own sharpening as well, turn one of the two down, or the picture can look harsh.
+- In some aircraft, scenery seen through the windows may smear when you move your head. This can happen if the window glass writes its own depth, because the plugin then takes the scenery for part of the cockpit. A fix is being tested.
 - VR only. It does nothing on the monitor.
 
 ## Tested on
 
-One PC so far: X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with VectorXR 0.22.0 (a short flight so far) and, using version 1.0, OFXR Bridge 0.5.1. Other headsets, SteamVR, AMD cards and quad-view/foveated rendering are untested, so please treat this as an early release.
+**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with VectorXR 0.22.0 (a short flight so far) and, using version 1.0, OFXR Bridge 0.5.1.
+
+**Reported working by users:**
+
+- Steam Frame with an RTX 3090
+- Quest 3 with VectorXR
+- Pimax Light
+
+**Being looked into:** one user with an HP Reverb G2 (Oasis driver, SteamVR) and an RX 7900 XTX sees blurry scenery when moving their head in the EC135 helicopter. The cause isn't confirmed yet. It may be the aircraft's windows, see Known limits.
+
+I have no reports yet of AMD cards working well, and quad-view/foveated rendering is untested. This is still an early release, so reports are welcome, good or bad.
 
 ## Feedback
 
-Please open an issue with your headset, graphics card, X-Plane version and what the status line says. If something goes wrong, attach `XPTAA\taa\taa.log` and X-Plane's `Log.txt`. Log.txt can contain your Windows user name, so check it first.
+Please open an issue with your headset, graphics card, aircraft, X-Plane version and what the status line says. If something goes wrong, attach `XPTAA\taa\taa.log` and X-Plane's `Log.txt`. Log.txt can contain your Windows user name, so check it first.
 
 ## Support the project
 
