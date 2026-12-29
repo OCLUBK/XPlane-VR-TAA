@@ -16,16 +16,18 @@ $cases = @(
     @{ n = 'fly-noplug';   a = 'fly-noplug' },                   # negative control: stage 1 behaviour
     @{ n = 'still-menu';   a = 'still-menu' },                   # menu: off, on, sharpness 0 (must equal still-nosharp)
     @{ n = 'still-vector'; a = 'still'; vec = '1' },             # VectorXR next: same image, depth passed on
-    @{ n = 'still-copy';   a = 'still'; env = '1' }             # runtime images that can't be sampled
+    @{ n = 'still-copy';   a = 'still'; env = '1' },             # runtime images that can't be sampled
+    @{ n = 'wires';        a = 'fly'; det = '1' },               # thin wires, small text and a moving object
+    @{ n = 'wires-1.2';    a = 'fly'; det = '1'; ini = 'detail=0' }   # the same, as in 1.2: must be worse
 )
 $jobs = foreach ($c in $cases) {
     $d = "$root\test\$($c.n)"; New-Item -ItemType Directory -Force $d | Out-Null
     Copy-Item "$root\bin\taa.dll", "$root\test\selftest.exe" $d -Force
     Set-Content "$d\taa.ini" "$($c.ini)" -Encoding ascii
-    $env:NO_SAMPLE = $c.env; $env:FAKE_VECTORXR = $c.vec; $env:XPTAA_AUTOTEST = $c.auto
+    $env:NO_SAMPLE = $c.env; $env:DETAIL = $c.det; $env:MOVER = $c.det; $env:FAKE_VECTORXR = $c.vec; $env:XPTAA_AUTOTEST = $c.auto
     Start-Process "$d\selftest.exe" -ArgumentList $c.a -WorkingDirectory $d -NoNewWindow -PassThru -RedirectStandardOutput "$d\out.txt"
 }
-$env:NO_SAMPLE = $null; $env:FAKE_VECTORXR = $null; $env:XPTAA_AUTOTEST = $null
+$env:NO_SAMPLE = $null; $env:DETAIL = $null; $env:MOVER = $null; $env:FAKE_VECTORXR = $null; $env:XPTAA_AUTOTEST = $null
 $jobs | Wait-Process -Timeout 120
 foreach ($c in $cases) { "{0,-15} {1}" -f $c.n, (Get-Content "$root\test\$($c.n)\out.txt" -Raw) }
 $h = "$root\test\XPTAA"; New-Item -ItemType Directory -Force "$h\64", "$h\taa" | Out-Null

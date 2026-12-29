@@ -4,7 +4,7 @@ Temporal anti-aliasing inside the headset.
 
 ![Illustration: jagged edges without TAA, smooth edges with VR TAA](docs/cover.png)
 
-**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.2.zip`). The green Code button gives you the source code, not the plugin.
+**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.3.zip`). The green Code button gives you the source code, not the plugin.
 
 ## What it does
 
@@ -16,6 +16,13 @@ It works in the cockpit and in flight. The plugin tracks both your head and the 
 - Changes apply instantly and are saved
 - Commands you can assign to a button or key
 - Optional: works with VectorXR and OFXR Bridge frame generation. If one of them is switched on when X-Plane starts, TAA runs first and the generated frames are made from the cleaned-up image. Neither is required, and there is nothing to set up.
+
+## New in 1.3
+
+- Sharper fine detail. Lines thinner than a pixel, such as power lines, antennas, fences and distant runway markings, could fade or disappear in 1.2. They now hold up much better, though they can still soften a little in fast movement.
+- Why it happened: a very thin line falls between the pixels in some frames. When that happened, the step that prevents ghosting took it for something that had moved away and erased it. The plugin now recognises thin lines and keeps them.
+- Shorter trails behind moving objects while your head or the aircraft is moving.
+- It costs about the same GPU time. Very small panel text may shimmer slightly more. If it bothers you, lower the sharpness a little. Version 1.2 is still available if you prefer it.
 
 ## New in 1.2
 
@@ -35,7 +42,7 @@ I fly in VR, and I wanted proper temporal anti-aliasing in the headset. I tried 
 
 ## What it costs
 
-In my tests at 4152 x 3334 per eye on an RTX 4090, it takes about 1.4 to 1.9 ms of GPU time per frame and about 420 MB of video memory. Slower cards will take longer.
+In my tests at 4152 x 3334 per eye on an RTX 4090, it takes about 1.4 to 2.2 ms of GPU time per frame and about 420 MB of video memory. Slower cards will take longer.
 
 ## Requirements
 
@@ -69,7 +76,7 @@ To uninstall, delete the folder and change the two settings back.
 
 ## Tested on
 
-**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. Version 1.2 has been tested in the EC135 and the default Cessna 172. VectorXR 0.22.0 was tested with version 1.1 (a short flight).
+**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. Version 1.3 has been tested in the default Cessna 172, and 1.2 in the EC135 as well. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
 
 **Reported working by users:**
 

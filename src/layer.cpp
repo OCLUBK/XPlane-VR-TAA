@@ -49,7 +49,7 @@ static void logf(const char* fmt, ...) {
 template <class T> static void drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
 // ---------------------------------------------------------------- settings
-struct Cfg { int enabled = 1; float blend = .07f, moving = .18f, clip = 1.1f, sharp = .35f, jitter = 1.f; int debug = 0, world = 1, glass = 1; };
+struct Cfg { int enabled = 1; float blend = .07f, moving = .18f, clip = 1.1f, sharp = .35f, jitter = 1.f; int debug = 0, world = 1, glass = 1, detail = 1; };
 static Cfg g_cfg;
 static FILETIME g_cfgTime{};
 static void loadCfg() {
@@ -65,13 +65,14 @@ static void loadCfg() {
         else if (!strcmp(k, "blend_moving")) c.moving = cl(v, .02f, 1);
         else if (!strcmp(k, "clip")) c.clip = cl(v, .5f, 4);
         else if (!strcmp(k, "sharpness")) c.sharp = cl(v, 0, 1);
+        else if (!strcmp(k, "detail")) c.detail = v != 0;
         else if (!strcmp(k, "jitter")) c.jitter = cl(v, 0, 1);
         else if (!strcmp(k, "world")) c.world = v != 0;
         else if (!strcmp(k, "glass")) c.glass = v != 0;
         else if (!strcmp(k, "debug")) c.debug = (int)v;
     }
     fclose(f); g_cfg = c;
-    logf("SETTINGS: enabled=%d blend=%.2f/%.2f clip=%.2f sharpness=%.2f jitter=%.2f debug=%d world=%d glass=%d", c.enabled, c.blend, c.moving, c.clip, c.sharp, c.jitter, c.debug, c.world, c.glass);
+    logf("SETTINGS: enabled=%d blend=%.2f/%.2f clip=%.2f sharpness=%.2f jitter=%.2f debug=%d world=%d glass=%d detail=%d", c.enabled, c.blend, c.moving, c.clip, c.sharp, c.jitter, c.debug, c.world, c.glass, c.detail);
 }
 
 // ---------------------------------------------------------------- dispatch
@@ -304,7 +305,7 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
             }
             c.wprm[0] = useW ? 1.f : 0.f; c.wprm[1] = 1 / (1.5f * wR); c.wprm[2] = 1 / 1.3f;
             for (int i = 0; i < 3; ++i) c.gnd[i] = A[0][i] * gnd[0] + A[1][i] * gnd[1] + A[2][i] * gnd[2];    // headset -> eye axes
-            c.gnd[3] = g_cfg.glass && hist ? 1.f : 0.f; c.jit[0] = f->ox; c.jit[1] = -f->oy;
+            c.gnd[3] = g_cfg.glass && hist ? 1.f : 0.f; c.jit[0] = f->ox; c.jit[1] = -f->oy; c.jit[2] = (float)g_cfg.detail;
             tanBox(f->orig[e], c.cur); tanBox(hist ? g_prev.fov[e] : f->orig[e], c.prev);
             const XrRect2Di &r = pr->views[e].subImage.imageRect, &d = di[e]->subImage.imageRect;
             c.rect[0] = (float)r.offset.x; c.rect[1] = (float)r.offset.y; c.rect[2] = (float)r.extent.width; c.rect[3] = (float)r.extent.height;
@@ -313,7 +314,7 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
             float in = isinf(di[e]->nearZ) ? 0 : 1 / di[e]->nearZ, fr = isinf(di[e]->farZ) ? 0 : 1 / di[e]->farZ, sp = di[e]->maxDepth - di[e]->minDepth;
             c.depK[1] = (fr - in) / (sp ? sp : 1); c.depK[0] = in - di[e]->minDepth * c.depK[1];
             c.prm[0] = g_cfg.blend; c.prm[1] = g_cfg.clip; c.prm[2] = g_cfg.sharp; c.prm[3] = hist ? 0.f : 1.f;
-            c.misc[0] = 1.f / g_hw; c.misc[1] = 1.f / g_hh; c.misc[2] = (float)g_cfg.debug; c.misc[3] = g_cfg.moving;
+            c.misc[0] = 1.f / g_hw; c.misc[1] = 1.f / g_hh; c.misc[2] = (float)g_cfg.debug; c.misc[3] = g_cfg.moving * (g_cfg.detail ? 1.4f : 1.f);
         }
         QueryPerformanceCounter(&w1); QueryPerformanceFrequency(&wf); g_worldMs += 1000. * (w1.QuadPart - w0.QuadPart) / wf.QuadPart;
         ID3D11ShaderResourceView* none[4]{};

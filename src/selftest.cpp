@@ -51,14 +51,21 @@ F(rCr)(const XrInstanceCreateInfo*, const XrApiLayerCreateInfo*, XrInstance* i) 
 // Scene: a slatted panel 0.7 m away in front of a slanted checker wall 20 m away.
 struct Cam { float yaw, x, y; double z; };      // wall camera when the aircraft itself moves
 static bool fly = false; static const bool glass = getenv("GLASS") != nullptr, ground = getenv("GROUND") != nullptr; static Cam wcam[2];
+static const bool detail = getenv("DETAIL") != nullptr, mover = getenv("MOVER") != nullptr; static float T = 0; static int cls = 0;   // cls: 0 world, 1 panel, 2 mover, 3 where the mover just was
+static float mdist() { static const float d = getenv("MDIST") ? (float)atof(getenv("MDIST")) : 1.02f; return d; }
+static float wall(float x, float y, float base, float* invz) {
+    cls = 0; if (detail) { float a = (x * .8f + y * .6f) / .9f; a -= floorf(a); if (a < .045f) base = .04f; }
+    if (mover) { float c = -14 + 9 * T, r = c - 9 * .033f * 6; if (y > .5f && y < 4.f) { if (x > c - 2.f && x < c + 2.f) { cls = 2; *invz *= mdist(); return sinf(x * 9) > 0 ? .02f : .06f; } if (x > r - 2.f && x <= c - 2.f) cls = 3; } }
+    return base;
+}
 static float shade(const XrPosef& p, float tx, float ty, float* invz) {
     float a = 2 * asinf(p.orientation.y), c = cosf(a), s = sinf(a), dx = c * tx - s, dz = -s * tx - c, dy = ty;   // yaw only
     float k = (-0.7f - p.position.z) / dz, x = p.position.x + dx * k, y = p.position.y + dy * k;
     float u = x * .94f + y * .34f; float fr = u / .11f - floorf(u / .11f);
-    if (y < 0 && fr < .55f) { *invz = 1 / k; float g = y / .045f + x * .8f; return (g - floorf(g)) < .5f ? .70f : .12f; }
+    if (y < 0 && fr < .55f) { *invz = 1 / k; cls = 1; float g = y / (detail && x * 3 - floorf(x * 3) < .5f ? .012f : .045f) + x * .8f; return (g - floorf(g)) < .5f ? .70f : .12f; }
     if (fly) { const Cam& w = wcam[&p == &pose[1] || p.position.x == pose[1].position.x]; c = cosf(w.yaw); s = sinf(w.yaw); dx = c * tx - s; dz = -s * tx - c; k = (-20.f - (float)w.z) / dz; if (ground) { k = dy < -.0375f ? (-30.f - w.y) / dy : 800.f; } x = w.x + dx * k; y = w.y + dy * k; *invz = 1 / k; if (ground) { float z = (float)w.z + dz * k, m = k >= 800 ? 40.f : 4.f; int q = (int)floorf((x * .97f + (k >= 800 ? y : z) * .24f) / m) + (int)floorf(((k >= 800 ? y : z) * .97f - x * .24f) / m); return q & 1 ? .75f : .3f; } }
     else { k = (-20.f - p.position.z) / dz; x = p.position.x + dx * k; y = p.position.y + dy * k; *invz = 1 / k; }
-    int q = (int)floorf((x * .97f + y * .24f) / 1.3f) + (int)floorf((y * .97f - x * .24f) / 1.3f); return q & 1 ? .85f : .25f;
+    int q = (int)floorf((x * .97f + y * .24f) / 1.3f) + (int)floorf((y * .97f - x * .24f) / 1.3f); return wall(x, y, q & 1 ? .85f : .25f, invz);
 }
 static uint8_t srgb(float l) { return (uint8_t)(255 * (l <= .0031308f ? 12.92f * l : 1.055f * powf(l, 1 / 2.4f) - .055f) + .5f); }
 static void tb(const XrFovf& f, float* l, float* t, float* w, float* h) { *l = tanf(f.angleLeft); *t = tanf(f.angleUp); *w = tanf(f.angleRight) - *l; *h = tanf(f.angleDown) - *t; }
@@ -94,7 +101,7 @@ int main(int argc, char** argv) {
     double eRaw = 0, eTaa = 0, fRaw = 0, fTaa = 0; int cnt = 0, frames = big ? 400 : 96; std::vector<uint8_t> raw, prevRaw;
     for (int f = 0; f < frames; ++f) {
         if (argc > 2 && !strcmp(argv[2], "toggle") && (f == 45 || f == 75)) { FILE* o; fopen_s(&o, "taa.ini", "w"); fprintf(o, "enabled=%d\n", f == 75); fclose(o); }
-        float t = f * .033f, yaw = move ? .06f * sinf(t * 1.7f) : 0;
+        T = f * .033f; float t = f * .033f, yaw = move ? .06f * sinf(t * 1.7f) : 0;
         for (int e = 0; e < 2; ++e) { pose[e].orientation = {0, sinf(yaw / 2), 0, cosf(yaw / 2)}; pose[e].position = {(e ? .03f : -.03f) + (move ? .05f * sinf(t * 2.1f) : 0), move ? .03f * sinf(t * 1.3f) : 0, move ? .02f * sinf(t) : 0}; }
         if (strstr(argv[1], "menu")) { static TaaShare* ms = taaOpenShare(); if (f == 5) ms->wantActive = 1; if (f == 9) { if (ms->active != 1) ++bad; ms->wantActive = 2; ms->wantSharp = 1; } if (f == 30 && (ms->active != 2 || ms->frames < 15 || ms->noDepth)) ++bad; }
         TaaSample smp{};
@@ -128,20 +135,21 @@ int main(int argc, char** argv) {
         grab = !big && f >= 40; ef(s, &ee); if (big) { ctx->Flush(); Sleep(4); }
         if (!grab) continue;
         // Raw comparison image: same pose, one unshifted sample per pixel (what TAA-off looks like).
-        raw.resize(W * 2 * H); bool ref = f % 4 == 0;
+        raw.resize(W * 2 * H); bool ref = f % 4 < 2; static std::vector<float> pe; if (pe.empty()) pe.assign(W * 2 * H, 0); static double se[4], sf[2]; static int sn[4], fn[2];
         for (int e = 0; e < 2; ++e) {
             float a, b, tw, th, iz; tb(kFov[e], &a, &b, &tw, &th);
             for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
                 int o = y * W * 2 + e * W + x; raw[o] = srgb(shade(pose[e], a + (x + .5f) / W * tw, b + (y + .5f) / H * th, &iz));
                 if (!ref || x < 8 || y < 8 || x >= W - 8 || y >= H - 8) continue;
                 float r = 0; for (int q = 0; q < 64; ++q) r += sqrtf(shade(pose[e], a + (x + (q % 8 + .5f) / 8) / W * tw, b + (y + (q / 8 + .5f) / 8) / H * th, &iz));
-                r /= 64; float g = srgb(r * r); eRaw += (raw[o] - g) * (raw[o] - g); eTaa += (got[o] - g) * (got[o] - g); ++cnt;
+                r /= 64; float g = srgb(r * r); shade(pose[e], a + (x + .5f) / W * tw, b + (y + .5f) / H * th, &iz); int k = cls; float er = got[o] - g; se[k] += er * er; ++sn[k]; if (f % 4 == 1 && k < 2) { sf[k] += fabsf(er - pe[o]); ++fn[k]; } pe[o] = er; eRaw += (raw[o] - g) * (raw[o] - g); eTaa += (got[o] - g) * (got[o] - g); ++cnt;
             }
         }
         if (!prevGot.empty()) for (size_t o = 0; o < got.size(); ++o) { fRaw += abs(raw[o] - prevRaw[o]); fTaa += abs(got[o] - prevGot[o]); }
         prevGot = got; prevRaw = raw;
+        if (f == frames - 1) { if (detail) { const char* a[] = {"scenery", "cockpit", "moving object", "trail"}; printf("error:"); for (int k = 0; k < 4; ++k) printf(" %s %.2f,", a[k], sn[k] ? sqrt(se[k] / sn[k]) : 0.); printf(" flicker:"); for (int k = 0; k < 2; ++k) printf(" %s %.2f", a[k], fn[k] ? sf[k] / fn[k] : 0.); puts(""); } }
         if (f == frames - 4) {   // left halves of raw | taa, as PGM
-            FILE* o; fopen_s(&o, "compare.pgm", "wb"); fprintf(o, "P5\n%d %d\n255\n", W * 2, H); for (int y = 0; y < H; ++y) { fwrite(&raw[y * W * 2], 1, W, o); fwrite(&got[y * W * 2], 1, W, o); } fclose(o);
+            FILE* o; fopen_s(&o, "compare.pgm", "wb"); std::vector<uint8_t> rr(W * H); { float a, b, tw, th, iz; tb(kFov[0], &a, &b, &tw, &th); for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) { float r = 0; for (int q = 0; q < 64; ++q) r += sqrtf(shade(pose[0], a + (x + (q % 8 + .5f) / 8) / W * tw, b + (y + (q / 8 + .5f) / 8) / H * th, &iz)); r /= 64; rr[y * W + x] = srgb(r * r); } } fprintf(o, "P5\n%d %d\n255\n", W * 3, H); for (int y = 0; y < H; ++y) { fwrite(&raw[y * W * 2], 1, W, o); fwrite(&got[y * W * 2], 1, W, o); fwrite(&rr[y * W], 1, W, o); } fclose(o);
         }
     }
     ds(s); xi(inst);

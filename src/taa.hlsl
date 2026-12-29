@@ -11,7 +11,7 @@ cbuffer CB : register(b0) {
     float4 W0, W1, W2;   // same as M, for the world outside a moving aircraft
     float4 wprm;         // 1 = use W, 1/far: beyond is world, 1/near: closer is aircraft, tile x (measuring)
     float4 gnd;          // dot(xyz, dir) = invZ of level ground below, w: 1 = look for scenery behind see-through parts
-    float4 jit;          // xy = where in the pixel this frame was sampled, pixels from the centre
+    float4 jit;          // xy = where in the pixel this frame was sampled, pixels from the centre, z: 1 = keep fine detail (0 = as in 1.2)
 };
 Texture2D<float4> Cur : register(t0);
 Texture2D<float>  Dep : register(t1);
@@ -34,8 +34,9 @@ float invZAt(int2 q) {   // q: pixel relative to the eye rectangle
 
 float3 histCatmull(float2 pos) {   // pos: texel position in the texture
     float2 c = floor(pos - .5) + .5, f = pos - c;
-    float2 w0 = f * (-.5 + f * (1 - .5 * f)), w1 = 1 + f * f * (-2.5 + 1.5 * f);
-    float2 w2 = f * (.5 + f * (2 - 1.5 * f)), w3 = f * f * (-.5 + .5 * f), w12 = w1 + w2;
+    float A = jit.z > .5 ? -.6 : -.5;      // cubic filter: -.5 = Catmull-Rom, a little lower is sharper
+    float2 f2 = f * f, f3 = f2 * f, w0 = A * (f3 - 2 * f2 + f), w1 = (A + 2) * f3 - (A + 3) * f2 + 1;
+    float2 w3 = A * (f2 - f3), w2 = 1 - w0 - w1 - w3, w12 = w1 + w2;
     float2 lo = rect.xy + .5, hi = rect.xy + rect.zw - .5;
     float2 t0 = clamp(c - 1, lo, hi) * misc.xy, t3 = clamp(c + 2, lo, hi) * misc.xy, t12 = clamp(c + w2 / w12, lo, hi) * misc.xy;
     float3 r = Hist.SampleLevel(Lin, float2(t12.x, t0.y), 0).rgb * w12.x * w0.y
@@ -142,12 +143,28 @@ float4 PS_Resolve(float4 sv : SV_Position, out float4 mark : SV_Target1) : SV_Ta
     if (fresh) { if (misc.z > 1.5 && misc.z < 2.5) mark = float4(1, 0, 0, 1); return float4(fromY(c), own); }
 
     m1 /= 9; m2 /= 9;
+    float mv = saturate(length(pos - sv.xy) / .75); bool fine = jit.z > .5;
     float3 sd = sqrt(max(m2 - m1 * m1, 0)) * prm.y + 1e-4;
+    if (fine) sd *= lerp(1, .65, mv);       // tighter while moving: shorter trails
     float3 hc = toY(histCatmull(pos)), d = hc - m1;
     float3 u = abs(d / sd); float k = max(u.x, max(u.y, u.z));
-    if (k > 1) hc = m1 + d / k;
+    if (k > 1) {
+        float3 full = hc; hc = m1 + d / k;
+        // Thinner than a pixel: this frame can miss a wire completely, and clipping would then erase it. Keep it if history shows
+        // a thin line here and both sides of it still match this frame. The trail of something that moved is wide, so it fails.
+        [branch] if (fine && abs(full.x - hc.x) > .01) {
+            static const float2 dirs[4] = {float2(1.5, 0), float2(0, 1.5), float2(1.06, 1.06), float2(1.06, -1.06)}; float keep = 0;
+            [unroll] for (int i = 0; i < 4; ++i) {
+                float s0 = toY(Hist.SampleLevel(Lin, (pos + dirs[i]) * misc.xy, 0).rgb).x, s1 = toY(Hist.SampleLevel(Lin, (pos - dirs[i]) * misc.xy, 0).rgb).x;
+                float d0 = full.x - s0, d1 = full.x - s1, r = d0 * d1 > 0 ? min(abs(d0), abs(d1)) : 0, off = max(max(abs(s0 - m1.x), abs(s1 - m1.x)) - sd.x, 0);
+                keep = max(keep, saturate(1.5 - 3 * off / (r + 1e-3)) * saturate(r * 50));
+            }
+            hc = lerp(hc, full, keep);
+        }
+    }
     // Resampling history softens it a little every frame, so lean on it less while the image moves.
-    float a2 = lerp(prm.x, max(prm.x, misc.w), saturate(length(pos - sv.xy) / .75));
+    float a2 = lerp(prm.x, max(prm.x, misc.w), mv);
+    if (fine) a2 = min(a2 * 1.4 * exp(-2.2 * dot(jit.xy, jit.xy)), 1);     // a frame sampled near the pixel centre says more about this pixel
     return float4(max(fromY(lerp(hc, c, a2)), 0), own);
 }
 
