@@ -29,7 +29,7 @@ $env:NO_SAMPLE = $null; $env:FAKE_VECTORXR = $null; $env:XPTAA_AUTOTEST = $null
 $jobs | Wait-Process -Timeout 120
 foreach ($c in $cases) { "{0,-15} {1}" -f $c.n, (Get-Content "$root\test\$($c.n)\out.txt" -Raw) }
 $h = "$root\test\XPTAA"; New-Item -ItemType Directory -Force "$h\64", "$h\taa" | Out-Null
-Copy-Item "$root\bin\XPTAA.xpl" "$h\64\win.xpl" -Force; [regex]::Replace([IO.File]::ReadAllText("$root\bin\taa.ini"), "(?m)^sharpness = \S+", "sharpness = 0.385") | Set-Content "$root\test\start.ini" -Encoding ascii   # known starting point
+Copy-Item "$root\bin\XPTAA.xpl" "$h\64\win.xpl" -Force; [regex]::Replace([IO.File]::ReadAllText("$root\bin\taa.ini"), "(?m)^sharpness = \S+", "sharpness = 0.385") -replace "(?m)^debug = \S+", "debug = 3" | Set-Content "$root\test\start.ini" -Encoding ascii   # known starting point
 Copy-Item "$root\bin\taa.dll" "$h\taa" -Force; Copy-Item "$root\test\start.ini" "$h\taa\taa.ini" -Force
 # At normal rights (the OpenXR loader ignores layers otherwise), with the real loader and a stand-in headset.
 $out = "$root\test\plugintest.txt"; Remove-Item $out -ErrorAction SilentlyContinue

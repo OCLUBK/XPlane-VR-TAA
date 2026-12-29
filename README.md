@@ -4,7 +4,7 @@ Temporal anti-aliasing inside the headset.
 
 ![Illustration: jagged edges without TAA, smooth edges with VR TAA](docs/cover.png)
 
-**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.1.zip`). The green Code button gives you the source code, not the plugin.
+**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.2.zip`). The green Code button gives you the source code, not the plugin.
 
 ## What it does
 
@@ -17,6 +17,13 @@ It works in the cockpit and in flight. The plugin tracks both your head and the 
 - Commands you can assign to a button or key
 - Optional: works with VectorXR and OFXR Bridge frame generation. If one of them is switched on when X-Plane starts, TAA runs first and the generated frames are made from the cleaned-up image. Neither is required, and there is nothing to set up.
 
+## New in 1.2
+
+- Clearer view through a spinning rotor. In some helicopters, such as the EC135, sky and scenery seen through the rotor could smear when you moved your head.
+- Why it happened: the rotor is drawn as a nearly invisible disc that covers the upper part of the view. The plugin took that disc for a solid surface a few metres away, so it lined up the sky and scenery behind it as if they were that close. It now checks how the picture behind such parts really moves. This should also help with other see-through parts that cause the same problem.
+- The coloured debug modes now switch off when X-Plane starts, so they can't be left on by accident.
+- The fix uses a little more GPU time. It is on by default. If something in your cockpit looks worse than before, set `glass = 0` in `XPTAA\taa\taa.ini` to go back to the 1.1 behaviour (add the line if you kept your old file), and please tell me which aircraft it was.
+
 ## New in 1.1
 
 - Works with VectorXR. In 1.0, VectorXR loaded first and TAA had no effect.
@@ -28,7 +35,7 @@ I fly in VR, and I wanted proper temporal anti-aliasing in the headset. I tried 
 
 ## What it costs
 
-On my RTX 4090 at 4152 x 3334 per eye, it takes about 1.2 to 1.5 ms of GPU time per frame and about 420 MB of video memory. Slower cards will take longer.
+In my tests at 4152 x 3334 per eye on an RTX 4090, it takes about 1.4 to 1.9 ms of GPU time per frame and about 420 MB of video memory. Slower cards will take longer.
 
 ## Requirements
 
@@ -45,7 +52,7 @@ On my RTX 4090 at 4152 x 3334 per eye, it takes about 1.2 to 1.5 ms of GPU time 
 4. Start X-Plane, switch to VR and open Plugins > VR TAA > Show / hide panel.
 5. The status line should say "running" ("running, with VectorXR" or "running, with OFXR" if you use one of those).
 
-Updating from 1.0: copy the new folder over the old one. To keep your settings, don't overwrite `XPTAA\taa\taa.ini`.
+Updating: copy the new folder over the old one. To keep your settings, don't overwrite `XPTAA\taa\taa.ini`.
 
 To uninstall, delete the folder and change the two settings back.
 
@@ -56,12 +63,12 @@ To uninstall, delete the folder and change the two settings back.
 - While the plugin is loaded, depth is used for TAA (and by VectorXR, if you use it) and not passed on to the headset software. If you rely on depth-based reprojection in your headset software, you will lose it.
 - Use VectorXR or OFXR Bridge, not both at the same time. Running both is untested.
 - If you use VectorXR's own sharpening as well, turn one of the two down, or the picture can look harsh.
-- In some aircraft, scenery seen through the windows may smear when you move your head. This can happen if the window glass writes its own depth, because the plugin then takes the scenery for part of the cockpit. A fix is being tested.
+- The fix for see-through parts goes by how the picture moves, so it can miss plain areas such as clear sky, and may occasionally pick wrong on cockpit parts.
 - VR only. It does nothing on the monitor.
 
 ## Tested on
 
-**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with VectorXR 0.22.0 (a short flight so far) and, using version 1.0, OFXR Bridge 0.5.1.
+**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. Version 1.2 has been tested in the EC135 and the default Cessna 172. VectorXR 0.22.0 was tested with version 1.1 (a short flight).
 
 **Reported working by users:**
 
@@ -69,9 +76,9 @@ To uninstall, delete the folder and change the two settings back.
 - Quest 3 with VectorXR
 - Pimax Light
 
-**Being looked into:** one user with an HP Reverb G2 (Oasis driver, SteamVR) and an RX 7900 XTX sees blurry scenery when moving their head in the EC135 helicopter. The cause isn't confirmed yet. It may be the aircraft's windows, see Known limits.
+**Being looked into:** one user with an HP Reverb G2 (Oasis driver, SteamVR) and an RX 7900 XTX saw blurry scenery when moving their head in the EC135 helicopter. They tried a test version of 1.2 and found it much better. The rotor disc explains part of the blur, but the full cause isn't confirmed.
 
-I have no reports yet of AMD cards working well, and quad-view/foveated rendering is untested. This is still an early release, so reports are welcome, good or bad.
+I have no reports yet of AMD cards working fully well, and quad-view/foveated rendering is untested. This is still an early release, so reports are welcome, good or bad.
 
 ## Feedback
 

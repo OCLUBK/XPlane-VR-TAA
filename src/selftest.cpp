@@ -38,7 +38,7 @@ F(rEf)(XrSession, const XrFrameEndInfo* e) {
     static int n = 0; if (++n > 5) for (int k = 0; k < 2; ++k) if (memcmp(&p->views[k].fov, &kFov[k], sizeof(XrFovf)) || !p->views[k].next == keep) ++bad;   // unshifted FOV; depth removed, or kept for VectorXR
     if (grab) {
         ctx->CopyResource(stage, eye[lastRel]); D3D11_MAPPED_SUBRESOURCE m; ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m);
-        got.resize(W * 2 * H); for (int y = 0; y < H; ++y) for (int x = 0; x < W * 2; ++x) got[y * W * 2 + x] = ((uint8_t*)m.pData)[y * m.RowPitch + x * 4 + 1]; ctx->Unmap(stage, 0);
+        got.resize(W * 2 * H); for (int y = 0; y < H; ++y) for (int x = 0; x < W * 2; ++x) got[y * W * 2 + x] = ((uint8_t*)m.pData)[y * m.RowPitch + x * 4 + 1]; if (getenv("DUMP")) { FILE* o; fopen_s(&o, "dump.raw", "wb"); for (int y = 0; y < H; ++y) fwrite((char*)m.pData + y * m.RowPitch, 4, W, o); fclose(o); } ctx->Unmap(stage, 0);
     }
     return XR_SUCCESS;
 }
@@ -50,13 +50,13 @@ F(rCr)(const XrInstanceCreateInfo*, const XrApiLayerCreateInfo*, XrInstance* i) 
 
 // Scene: a slatted panel 0.7 m away in front of a slanted checker wall 20 m away.
 struct Cam { float yaw, x, y; double z; };      // wall camera when the aircraft itself moves
-static bool fly = false; static Cam wcam[2];
+static bool fly = false; static const bool glass = getenv("GLASS") != nullptr, ground = getenv("GROUND") != nullptr; static Cam wcam[2];
 static float shade(const XrPosef& p, float tx, float ty, float* invz) {
     float a = 2 * asinf(p.orientation.y), c = cosf(a), s = sinf(a), dx = c * tx - s, dz = -s * tx - c, dy = ty;   // yaw only
     float k = (-0.7f - p.position.z) / dz, x = p.position.x + dx * k, y = p.position.y + dy * k;
     float u = x * .94f + y * .34f; float fr = u / .11f - floorf(u / .11f);
     if (y < 0 && fr < .55f) { *invz = 1 / k; float g = y / .045f + x * .8f; return (g - floorf(g)) < .5f ? .70f : .12f; }
-    if (fly) { const Cam& w = wcam[&p == &pose[1] || p.position.x == pose[1].position.x]; c = cosf(w.yaw); s = sinf(w.yaw); dx = c * tx - s; dz = -s * tx - c; k = (-20.f - (float)w.z) / dz; x = w.x + dx * k; y = w.y + dy * k; *invz = 1 / k; }
+    if (fly) { const Cam& w = wcam[&p == &pose[1] || p.position.x == pose[1].position.x]; c = cosf(w.yaw); s = sinf(w.yaw); dx = c * tx - s; dz = -s * tx - c; k = (-20.f - (float)w.z) / dz; if (ground) { k = dy < -.0375f ? (-30.f - w.y) / dy : 800.f; } x = w.x + dx * k; y = w.y + dy * k; *invz = 1 / k; if (ground) { float z = (float)w.z + dz * k, m = k >= 800 ? 40.f : 4.f; int q = (int)floorf((x * .97f + (k >= 800 ? y : z) * .24f) / m) + (int)floorf(((k >= 800 ? y : z) * .97f - x * .24f) / m); return q & 1 ? .75f : .3f; } }
     else { k = (-20.f - p.position.z) / dz; x = p.position.x + dx * k; y = p.position.y + dy * k; *invz = 1 / k; }
     int q = (int)floorf((x * .97f + y * .24f) / 1.3f) + (int)floorf((y * .97f - x * .24f) / 1.3f); return q & 1 ? .85f : .25f;
 }
@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
             for (int e = 0; e < 2; ++e) { const XrPosef& q = pose[e]; Rt E = mul(mul(A, S), fromQuat(0, q.orientation.y, 0, q.orientation.w, q.position.x, q.position.y, q.position.z)); wcam[e] = {(float)atan2(E.R[0][2], E.R[0][0]), (float)E.t[0], (float)E.t[1], E.t[2]}; }
             if (late) std::swap(V, prevV);      // camera values one frame behind
             smp.pos[0] = A.t[0]; smp.pos[1] = A.t[1]; smp.pos[2] = A.t[2]; smp.psi = (float)psi; for (int i = 0; i < 3; ++i) smp.cam[i] = (float)V.t[i];
-            smp.camPsi = (float)(-atan2(V.R[0][2], V.R[0][0]) * dg); smp.vel[0] = 6; smp.radius = 5; if (strstr(argv[1], "bad")) { smp.pos[0] = -smp.pos[0]; smp.cam[0] = -smp.cam[0]; }
+            smp.camPsi = (float)(-atan2(V.R[0][2], V.R[0][0]) * dg); smp.vel[0] = 6; smp.radius = 5; smp.agl = ground ? (float)smp.pos[1] + 30 : -1; if (strstr(argv[1], "bad")) { smp.pos[0] = -smp.pos[0]; smp.cam[0] = -smp.cam[0]; }
             if (sh && !late) taaPublish(sh, smp);
         }
         XrFrameState fs{XR_TYPE_FRAME_STATE}; wf(s, nullptr, &fs); XrView v[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}; XrViewState vs{XR_TYPE_VIEW_STATE};
@@ -113,7 +113,7 @@ int main(int argc, char** argv) {
             float a, b, tw, th; tb(v[e].fov, &a, &b, &tw, &th);
             for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
                 float iz, c = shade(v[e].pose, a + (x + .5f) / W * tw, b + (y + .5f) / H * th, &iz); uint32_t g = srgb(c); int o = y * W * 2 + e * W + x;
-                px[o] = 0xFF000000u | g * 0x010101u; dz[o] = (iz - 1 / nearZ) / (1 / farZ - 1 / nearZ);
+                px[o] = 0xFF000000u | g * 0x010101u; if (glass && iz < .5f) iz = 1 / .9f; dz[o] = (iz - 1 / nearZ) / (1 / farZ - 1 / nearZ);
             }
         }
         uint32_t i; aq(c1, nullptr, &i); if (!big || f < 3) ctx->UpdateSubresource(eye[i], 0, nullptr, px.data(), W * 8, 0); rl(c1, nullptr);

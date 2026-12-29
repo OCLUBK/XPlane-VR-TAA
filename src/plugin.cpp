@@ -213,12 +213,13 @@ static void openPanel() {       // always a new window, so in VR it appears in f
 }
 static void togglePanel() { if (g_win && WinShown(g_win)) closePanel(); else openPanel(); }
 
+static Ref rAgl;
 static float tick(float, float, int, void*) {
     TaaSample s{};
     for (int i = 0; i < 3; ++i) { s.pos[i] = GetD(rPos[i]); s.cam[i] = GetF(rCam[i]); s.vel[i] = GetF(rVel[i]); }
     s.psi = GetF(rAng[0]); s.theta = GetF(rAng[1]); s.phi = GetF(rAng[2]);
     s.camPsi = GetF(rCamAng[0]); s.camTheta = GetF(rCamAng[1]); s.camPhi = GetF(rCamAng[2]);
-    float a = rSx ? GetF(rSx) : 0, b = rSz ? GetF(rSz) : 0; s.radius = a > b ? a : b; s.external = GetI(rExt);
+    float a = rSx ? GetF(rSx) : 0, b = rSz ? GetF(rSz) : 0; s.radius = a > b ? a : b; s.external = GetI(rExt); s.agl = rAgl ? GetF(rAgl) : -1;
     taaPublish(g_share, s);
     static DWORD last = 0, lastReg = 0; DWORD now = GetTickCount();
     if (now - last > 500) { last = now; refresh(); }
@@ -243,12 +244,14 @@ API int XPluginStart(char* name, char* sig, char* desc) {
     r(rPos[0], P "local_x"); r(rPos[1], P "local_y"); r(rPos[2], P "local_z"); r(rAng[0], P "psi"); r(rAng[1], P "theta"); r(rAng[2], P "phi");
     r(rVel[0], P "local_vx"); r(rVel[1], P "local_vy"); r(rVel[2], P "local_vz");
     r(rCam[0], V "x"); r(rCam[1], V "y"); r(rCam[2], V "z"); r(rCamAng[0], V "heading"); r(rCamAng[1], V "pitch"); r(rCamAng[2], V "roll"); r(rExt, V "is_external");
-    rVr = FindRef("sim/graphics/VR/enabled"); rSx = FindRef("sim/aircraft/view/acf_size_x"); rSz = FindRef("sim/aircraft/view/acf_size_z");
+    rAgl = FindRef(P "y_agl"); rVr = FindRef("sim/graphics/VR/enabled"); rSx = FindRef("sim/aircraft/view/acf_size_x"); rSz = FindRef("sim/aircraft/view/acf_size_z");
     g_share = taaOpenShare(); if (!ok || !g_share) { say("could not start"); return 0; }
 
     HMODULE me = nullptr; wchar_t p[MAX_PATH * 2]; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&tick, &me);
     GetModuleFileNameW(me, p, MAX_PATH * 2); g_home = p; g_home.resize(g_home.find_last_of(L'\\')); g_home.resize(g_home.find_last_of(L'\\'));
-    std::string ini = readFile(g_home + L"\\taa\\taa.ini"); g_on = getKey(ini, "enabled", 1) != 0; g_sharp = (int)lround(getKey(ini, "sharpness", .385) * 1000); g_sharp = g_sharp < 0 ? 0 : g_sharp > 1000 ? 1000 : g_sharp;
+    std::string ini = readFile(g_home + L"\\taa\\taa.ini");
+    if (getKey(ini, "debug", 0) != 0) { setKey(ini, "debug", "0"); writeFile(g_home + L"\\taa\\taa.ini", ini); say("debug colours were left on: switched off"); }
+    g_on = getKey(ini, "enabled", 1) != 0; g_sharp = (int)lround(getKey(ini, "sharpness", .385) * 1000); g_sharp = g_sharp < 0 ? 0 : g_sharp > 1000 ? 1000 : g_sharp;
     g_admin = elevated(); if (g_admin) say("X-Plane is running as administrator: OpenXR ignores add-on layers then, so TAA cannot load");
     setupOpenXR(true);
 

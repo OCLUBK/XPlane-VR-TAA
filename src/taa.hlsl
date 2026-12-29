@@ -10,10 +10,13 @@ cbuffer CB : register(b0) {
     float4 misc;         // 1/texW, 1/texH, debug mode, blend weight while moving
     float4 W0, W1, W2;   // same as M, for the world outside a moving aircraft
     float4 wprm;         // 1 = use W, 1/far: beyond is world, 1/near: closer is aircraft, tile x (measuring)
+    float4 gnd;          // dot(xyz, dir) = invZ of level ground below, w: 1 = look for scenery behind see-through parts
+    float4 jit;          // xy = where in the pixel this frame was sampled, pixels from the centre
 };
 Texture2D<float4> Cur : register(t0);
 Texture2D<float>  Dep : register(t1);
 Texture2D<float4> Hist : register(t2);   // rgb = resolved colour (sqrt space), a = invZ
+Texture2D<float4> Mark : register(t3);   // debug colours: only for the picture shown, never in the history
 SamplerState Lin : register(s0);
 
 float4 VS(uint id : SV_VertexID) : SV_Position {
@@ -56,6 +59,18 @@ float misfit(float3 h, float iz, float3 mean, float3 sd) {
     return dot(max(abs(toY(o.rgb) - mean) - sd, 0), 1) + .2 * saturate(abs(o.a - e) / max(max(o.a, e), 1e-4));
 }
 
+// Mean difference between this frame's patch (9 samples, STEP apart) and last frame's picture around prev position pu.
+#ifndef STEP
+#define STEP 1
+#define KEEP .8
+#define FLOOR .003
+#endif
+float patchDiff(float3 cur[9], float2 pu) {
+    float2 p = rect.xy + pu * rect.zw + jit.xy, lo = rect.xy + .5, hi = rect.xy + rect.zw - .5; float s = 0;
+    [unroll] for (int i = 0; i < 9; ++i) { float3 o = toY(Hist.SampleLevel(Lin, clamp(p + float2(i % 3 - 1, i / 3 - 1) * STEP, lo, hi) * misc.xy, 0).rgb); s += dot(abs(cur[i] - o), float3(1, .5, .5)); }
+    return s / 9;
+}
+
 // Small sparse test image: world pixels only, mismatch against last frame. Averaged on the CPU.
 float4 PS_Measure(float4 sv : SV_Position) : SV_Target {
     int2 q = int2((float2(sv.x - wprm.w, sv.y) / float2(96, 64) * .8 + .1) * rect.zw);
@@ -69,7 +84,8 @@ float4 PS_Measure(float4 sv : SV_Position) : SV_Target {
     return float4(dot(abs(m - o) / 9, float3(.25, .5, .25)), 1, 0, 0);
 }
 
-float4 PS_Resolve(float4 sv : SV_Position) : SV_Target {
+float4 PS_Resolve(float4 sv : SV_Position, out float4 mark : SV_Target1) : SV_Target0 {
+    mark = 1;
     int2 q = int2(sv.xy) - int2(rect.xy), mx = int2(rect.zw) - 1;
     float3 c = 0, m1 = 0, m2 = 0; float near = 0;
     [unroll] for (int y = -1; y <= 1; ++y) [unroll] for (int x = -1; x <= 1; ++x) {
@@ -91,20 +107,39 @@ float4 PS_Resolve(float4 sv : SV_Position) : SV_Target {
         }
         if (world) h = hw;
     }
-    if (misc.z > 2.5) return float4(fromY(c) * (world ? float3(.6, 1, .6) : float3(1, .7, .7)), own);   // debug 3
+    // A spinning rotor disc or a window can write its own depth. Then the picture shows scenery, but the depth says it is a few
+    // metres away or less. Try the movement of far scenery and of the ground below, and take it only if it clearly fits better.
+    bool glass = false;
+    if (gnd.w > .5 && !world && near >= wprm.y) {
+        float2 p0 = toPrev(h); bool ok0 = h.z < -1e-4 && all(p0 >= 0) && all(p0 <= 1);
+        float g = max(dot(gnd.xyz, dir), 0), c0 = -1, best = 1e3; float3 hb = h, nine[9]; [unroll] for (int n = 0; n < 9; ++n) nine[n] = 0;
+        [loop] for (int k = 0; k < 3; ++k) {
+            if (k > 0 && g < 1e-6) break;
+            float iz = min(g * (k == 0 ? 0 : k == 1 ? 1 : 1.7), near); float3 hf = wprm.x > .5 ? movedW(dir, iz) : movedM(dir, iz);
+            float2 pf = toPrev(hf); if (hf.z > -1e-4 || any(pf < 0) || any(pf > 1)) continue;
+            if (ok0 && length((pf - p0) * rect.zw) < .25) continue;      // same place: nothing to choose
+            if (c0 < 0) {
+                [unroll] for (int j = 0; j < 9; ++j) nine[j] = toY(sqrt(max(Cur.Load(int3(clamp(q + int2(j % 3 - 1, j / 3 - 1) * STEP, 0, mx) + int2(rect.xy), 0)).rgb, 0)));
+                c0 = ok0 ? patchDiff(nine, p0) : 1e3;
+            }
+            float v = patchDiff(nine, pf); if (v < best) { best = v; hb = hf; }
+        }
+        if (best < KEEP * c0 - FLOOR) { h = hb; glass = true; }
+    }
+    if (misc.z > 2.5) mark = float4(glass ? float3(.4, .6, 1) : world ? float3(.6, 1, .6) : float3(1, .7, .7), 1);   // debug 3
     if (h.z > -1e-4) return float4(fromY(c), own);
     float2 pu = toPrev(h);
     if (misc.z > .5 && misc.z < 1.5) pu = uv;      // debug 1: ignore head motion
     if (any(pu < 0) || any(pu > 1)) return float4(fromY(c), own);
 
     // Newly uncovered: everything around the old position was clearly closer than this surface.
-    float expect = near / -h.z;
+    float expect = glass ? near : near / -h.z;    // the glass itself stays where it was
     float2 pos = rect.xy + pu * rect.zw;
     float2 g = clamp(pos, rect.xy + 2, rect.xy + rect.zw - 2) * misc.xy;
     float4 a = min(min(Hist.GatherAlpha(Lin, g, int2(-1, -1)), Hist.GatherAlpha(Lin, g, int2(1, -1))),
                    min(Hist.GatherAlpha(Lin, g, int2(-1, 1)), Hist.GatherAlpha(Lin, g, int2(1, 1))));
     bool fresh = min(min(a.x, a.y), min(a.z, a.w)) > expect * 1.3 + .02;
-    if (fresh) return misc.z > 1.5 && misc.z < 2.5 ? float4(1, 0, 0, own) : float4(fromY(c), own);
+    if (fresh) { if (misc.z > 1.5 && misc.z < 2.5) mark = float4(1, 0, 0, 1); return float4(fromY(c), own); }
 
     m1 /= 9; m2 /= 9;
     float3 sd = sqrt(max(m2 - m1 * m1, 0)) * prm.y + 1e-4;
@@ -124,5 +159,6 @@ float4 PS_Sharpen(float4 sv : SV_Position) : SV_Target {
     float3 mn = min(c, min(min(n, s), min(w, e))), mxx = max(c, max(max(n, s), max(w, e)));
     float3 k = -sqrt(saturate(min(mn, 1 - mxx) / max(mxx, 1e-3))) * .2 * prm.z;
     float3 o = clamp((c + (n + s + w + e) * k) / (1 + 4 * k), mn, mxx);
+    if (misc.z > 1.5) { float3 k3 = Mark.Load(int3(p, 0)).rgb; o = misc.z > 2.5 ? o * k3 : all(k3 == float3(1, 0, 0)) ? k3 : o; }
     return float4(o * o, 1);
 }

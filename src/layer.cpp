@@ -49,7 +49,7 @@ static void logf(const char* fmt, ...) {
 template <class T> static void drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
 // ---------------------------------------------------------------- settings
-struct Cfg { int enabled = 1; float blend = .07f, moving = .18f, clip = 1.1f, sharp = .35f, jitter = 1.f; int debug = 0, world = 1; };
+struct Cfg { int enabled = 1; float blend = .07f, moving = .18f, clip = 1.1f, sharp = .35f, jitter = 1.f; int debug = 0, world = 1, glass = 1; };
 static Cfg g_cfg;
 static FILETIME g_cfgTime{};
 static void loadCfg() {
@@ -67,10 +67,11 @@ static void loadCfg() {
         else if (!strcmp(k, "sharpness")) c.sharp = cl(v, 0, 1);
         else if (!strcmp(k, "jitter")) c.jitter = cl(v, 0, 1);
         else if (!strcmp(k, "world")) c.world = v != 0;
+        else if (!strcmp(k, "glass")) c.glass = v != 0;
         else if (!strcmp(k, "debug")) c.debug = (int)v;
     }
     fclose(f); g_cfg = c;
-    logf("SETTINGS: enabled=%d blend=%.2f/%.2f clip=%.2f sharpness=%.2f jitter=%.2f debug=%d world=%d", c.enabled, c.blend, c.moving, c.clip, c.sharp, c.jitter, c.debug, c.world);
+    logf("SETTINGS: enabled=%d blend=%.2f/%.2f clip=%.2f sharpness=%.2f jitter=%.2f debug=%d world=%d glass=%d", c.enabled, c.blend, c.moving, c.clip, c.sharp, c.jitter, c.debug, c.world, c.glass);
 }
 
 // ---------------------------------------------------------------- dispatch
@@ -101,7 +102,7 @@ static ID3D11Buffer* g_cb; static ID3D11SamplerState* g_smp; static ID3D11Raster
 struct Target { ID3D11Texture2D* tex; ID3D11ShaderResourceView* srv; ID3D11RenderTargetView* rtv; };
 static Target g_hist[2]; static UINT g_hw, g_hh; static int g_cur;
 static Target g_colCopy, g_depCopy;      // only used if the runtime's images can't be sampled
-static ID3D11PixelShader* g_psM; static Target g_meas;
+static ID3D11PixelShader* g_psM; static Target g_meas, g_mark;      // g_mark: debug colours, made when first needed
 struct Probe { ID3D11Texture2D* tex = nullptr; bool busy = false; bool have[World::kLags]{}; }; static Probe g_probe[4];
 static World g_world; static double g_worldMs = 0;
 static uint64_t g_statWorld = 0;
@@ -156,12 +157,12 @@ static bool makeTarget(Target& t, UINT w, UINT h, DXGI_FORMAT tex, DXGI_FORMAT v
 static void gpuShutdown() {
     for (auto& h : g_hist) dropTarget(h); dropTarget(g_colCopy); dropTarget(g_depCopy); g_hw = g_hh = 0;
     for (auto& t : g_tm) { drop(t.dj); drop(t.a); drop(t.b); t.busy = false; }
-    for (auto& p : g_probe) { drop(p.tex); p.busy = false; } dropTarget(g_meas); drop(g_psM); g_world.restart();
+    for (auto& p : g_probe) { drop(p.tex); p.busy = false; } dropTarget(g_meas); dropTarget(g_mark); drop(g_psM); g_world.restart();
     drop(g_vs); drop(g_psR); drop(g_psS); drop(g_cb); drop(g_smp); drop(g_rs); drop(g_state); drop(g_mt);
     drop(g_ctx1); drop(g_dev1); drop(g_ctx); drop(g_dev); g_gpuOk = g_failed = false; g_prev.ok = false;
 }
-struct CB { float M[3][4], cur[4], prev[4], rect[4], dep[4], depK[4], prm[4], misc[4], W[3][4], wprm[4]; };
-static_assert(sizeof(CB) == 224, "constant buffer layout");
+struct CB { float M[3][4], cur[4], prev[4], rect[4], dep[4], depK[4], prm[4], misc[4], W[3][4], wprm[4], gnd[4], jit[4]; };
+static_assert(sizeof(CB) == 256, "constant buffer layout");
 static bool gpuInit() {
     if (g_gpuOk) return true; if (g_failed || !g_dev) return false;
     g_failed = true;
@@ -270,7 +271,7 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
         ID3D11ShaderResourceView* dv = sampleView(D, D.held, g_depCopy, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS, "depth");
         if (!cv || !dv) { why = 6; break; }
         if (g_hw != C.ci.width || g_hh != C.ci.height) {
-            g_hw = C.ci.width; g_hh = C.ci.height; g_prev.ok = false;
+            g_hw = C.ci.width; g_hh = C.ci.height; g_prev.ok = false; dropTarget(g_mark);
             if (!makeTarget(g_hist[0], g_hw, g_hh, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, true) ||
                 !makeTarget(g_hist[1], g_hw, g_hh, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, true)) { logf("GPU: history allocation failed"); g_hw = 0; why = 6; break; }
             logf("GPU: history %ux%u, %.0f MB", g_hw, g_hh, 2.0 * g_hw * g_hh * 8 / 1048576);
@@ -285,7 +286,7 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
         int lag = g_world.lag; bool useW = plug && hist && dok[lag] && g_world.trusted, measure = plug && hist && (dok[0] || dok[1] || dok[2]) && World::moving(D[dok[lag] ? lag : dok[1] ? 1 : dok[0] ? 0 : 2]);
         if (useW) ++g_statWorld;
         float wR = g_world.radius < 5 ? 5 : g_world.radius > 80 ? 80 : g_world.radius;
-        CB cb[2]{}; float W[2][4][3][4]{};
+        CB cb[2]{}; float W[2][4][3][4]{}, gnd[3]{}; if (plug) g_world.ground(gnd);
         for (int e = 0; e < 2; ++e) {
             const XrPosef &p = pr->views[e].pose, &q = hist ? g_prev.pose[e] : p; CB& c = cb[e];
             float A[3][3], B[3][3]; quatRows(p.orientation, A); quatRows(q.orientation, B);
@@ -302,6 +303,8 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
                 if (useW) memcpy(c.W, W[e][lag], sizeof c.W);
             }
             c.wprm[0] = useW ? 1.f : 0.f; c.wprm[1] = 1 / (1.5f * wR); c.wprm[2] = 1 / 1.3f;
+            for (int i = 0; i < 3; ++i) c.gnd[i] = A[0][i] * gnd[0] + A[1][i] * gnd[1] + A[2][i] * gnd[2];    // headset -> eye axes
+            c.gnd[3] = g_cfg.glass && hist ? 1.f : 0.f; c.jit[0] = f->ox; c.jit[1] = -f->oy;
             tanBox(f->orig[e], c.cur); tanBox(hist ? g_prev.fov[e] : f->orig[e], c.prev);
             const XrRect2Di &r = pr->views[e].subImage.imageRect, &d = di[e]->subImage.imageRect;
             c.rect[0] = (float)r.offset.x; c.rect[1] = (float)r.offset.y; c.rect[2] = (float)r.extent.width; c.rect[3] = (float)r.extent.height;
@@ -313,12 +316,14 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
             c.misc[0] = 1.f / g_hw; c.misc[1] = 1.f / g_hh; c.misc[2] = (float)g_cfg.debug; c.misc[3] = g_cfg.moving;
         }
         QueryPerformanceCounter(&w1); QueryPerformanceFrequency(&wf); g_worldMs += 1000. * (w1.QuadPart - w0.QuadPart) / wf.QuadPart;
-        ID3D11ShaderResourceView* none[3]{};
+        ID3D11ShaderResourceView* none[4]{};
+        bool mark = g_cfg.debug > 1 && (g_mark.tex || makeTarget(g_mark, g_hw, g_hh, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, true));
+        if (!mark) { if (g_cfg.debug < 2) dropTarget(g_mark); else for (auto& c : cb) c.misc[2] = 0; }
         g_ctx->ClearState();
         g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         g_ctx->VSSetShader(g_vs, nullptr, 0); g_ctx->RSSetState(g_rs); g_ctx->PSSetSamplers(0, 1, &g_smp); g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
-        auto pass = [&](ID3D11PixelShader* ps, ID3D11RenderTargetView* rt) {
-            g_ctx->PSSetShader(ps, nullptr, 0); g_ctx->OMSetRenderTargets(1, &rt, nullptr);
+        auto pass = [&](ID3D11PixelShader* ps, ID3D11RenderTargetView* rt, ID3D11RenderTargetView* rt2 = nullptr) {
+            g_ctx->PSSetShader(ps, nullptr, 0); ID3D11RenderTargetView* both[2] = {rt, rt2}; g_ctx->OMSetRenderTargets(rt2 ? 2 : 1, both, nullptr);
             for (int e = 0; e < 2; ++e) {
                 g_ctx->UpdateSubresource(g_cb, 0, nullptr, &cb[e], 0, 0);
                 D3D11_VIEWPORT v{cb[e].rect[0], cb[e].rect[1], cb[e].rect[2], cb[e].rect[3], 0, 1}; g_ctx->RSSetViewports(1, &v);
@@ -337,10 +342,10 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
             }
             g_ctx->CopyResource(pb->tex, g_meas.tex); pb->busy = true; for (int k = 0; k < World::kLags; ++k) pb->have[k] = dok[k];
         }
-        pass(g_psR, g_hist[nw].rtv);
-        g_ctx->PSSetShaderResources(0, 3, none);
+        pass(g_psR, g_hist[nw].rtv, mark ? g_mark.rtv : nullptr);
+        g_ctx->PSSetShaderResources(0, 4, none);
         ID3D11RenderTargetView* noRt = nullptr; g_ctx->OMSetRenderTargets(1, &noRt, nullptr);
-        ID3D11ShaderResourceView* in2[3] = {nullptr, nullptr, g_hist[nw].srv}; g_ctx->PSSetShaderResources(0, 3, in2);
+        ID3D11ShaderResourceView* in2[4] = {nullptr, nullptr, g_hist[nw].srv, mark ? g_mark.srv : nullptr}; g_ctx->PSSetShaderResources(0, 4, in2);
         pass(g_psS, out.rtv);
         g_ctx->ClearState(); g_cur = nw;
         if (tm) { g_ctx->End(tm->b); g_ctx->End(tm->dj); tm->busy = true; }

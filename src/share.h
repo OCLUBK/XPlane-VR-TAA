@@ -11,6 +11,7 @@ struct TaaSample {
     float vel[3];              // aircraft velocity, m/s
     float radius;              // rough aircraft size, metres
     int external;              // 1 = outside view
+    float agl;                 // aircraft height above the ground, metres; negative = unknown
 };
 struct TaaShare {
     volatile LONG64 count; TaaSample ring[64];   // newest sample is ring[(count - 1) % 64]
@@ -23,7 +24,7 @@ struct TaaShare {
     volatile LONG64 frames;                      // frames TAA was applied to
 };
 inline TaaShare* taaOpenShare() {
-    char n[64]; sprintf_s(n, "Local\\XPTAA_motion_v2_%lu", GetCurrentProcessId());
+    char n[64]; sprintf_s(n, "Local\\XPTAA_motion_v3_%lu", GetCurrentProcessId());
     HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(TaaShare), n);
     return h ? (TaaShare*)MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(TaaShare)) : nullptr;   // kept until the process ends
 }

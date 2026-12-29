@@ -101,6 +101,12 @@ struct World {
             prevA[c] = A; prevOk[c] = true;
         }
     }
+    // Level ground below, seen from the headset: 1/distance along a direction d (headset axes) is dot(g, d). Zero = unknown.
+    void ground(float g[3]) const {
+        g[0] = g[1] = g[2] = 0; TaaSample s; if (!haveS || external || !prevOk[lag] || !get(count() - 1, s) || s.agl < 0) return;
+        double h = s.cam[1] - s.pos[1] + s.agl; if (h < .5) h = .5; Rt E = mul(prevA[lag], S);
+        for (int i = 0; i < 3; ++i) g[i] = (float)(-E.R[1][i] / h);
+    }
     static bool moving(const Rt& d) { return angleBetween(d, Rt()) + sqrt(d.t[0] * d.t[0] + d.t[1] * d.t[1] + d.t[2] * d.t[2]) / 60 > 5e-4; }
     void judge(const double v[kLags + 1]) {      // v: picture mismatch per timing, last = no world motion
         double k = measured < 20 ? 1. / (measured + 1) : .05; for (int i = 0; i <= kLags; ++i) score[i] += (v[i] - score[i]) * k; ++measured;
