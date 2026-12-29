@@ -66,6 +66,12 @@ One PC so far: X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 
 
 Please open an issue with your headset, graphics card, X-Plane version and what the status line says. If something goes wrong, attach `XPTAA\taa\taa.log` and X-Plane's `Log.txt`. Log.txt can contain your Windows user name, so check it first.
 
+## Support the project
+
+Built by a simmer, free for every simmer. If it made your skies clearer, help keep it flying. Thank you! ✈️
+
+**[Buy me a coffee](https://buymeacoffee.com/oclubk)**
+
 ## How it works, for the curious
 
 It is a normal X-Plane plugin plus a small OpenXR layer that the plugin loads for X-Plane only, with no registry changes. The layer shifts each frame by less than a pixel, then uses X-Plane's depth, your head position and the aircraft's movement to line up earlier frames with the new one before blending. With VectorXR or OFXR, the plugin only changes the loading order inside X-Plane; their own files are not modified. It also checks the aircraft movement against the picture and ignores it if the two don't match.
