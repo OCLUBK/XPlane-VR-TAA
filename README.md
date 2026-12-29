@@ -22,7 +22,7 @@ It works in the cockpit and in flight. The plugin tracks both your head and the 
 - Sharper fine detail. Lines thinner than a pixel, such as power lines, antennas, fences and distant runway markings, could fade or disappear in 1.2. They now hold up much better, though they can still soften a little in fast movement.
 - Why it happened: a very thin line falls between the pixels in some frames. When that happened, the step that prevents ghosting took it for something that had moved away and erased it. The plugin now recognises thin lines and keeps them.
 - Shorter trails behind moving objects while your head or the aircraft is moving.
-- Your old sharpness setting may now be too strong. This version keeps more detail on its own, so try turning the sharpness down if the picture looks harsh or small panel text shimmers. I went from 97% to 47% myself. You can change it in the VR panel while you fly.
+- Your old sharpness setting may now be too strong. This version keeps more detail on its own, so try turning the sharpness down if the picture looks harsh or small panel text shimmers. I went from 97% to about 45% myself. You can change it in the VR panel while you fly.
 - It costs about the same GPU time. Version 1.2 is still available if you prefer it.
 
 ## New in 1.2
