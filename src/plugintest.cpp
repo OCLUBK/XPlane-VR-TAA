@@ -26,13 +26,18 @@ int main(int argc, char** a) {
     expect(r == -1.f && q->count == 100 && v.pos[0] == 12345.678 && v.psi == 270 && v.radius == 9 && v.external == 1, "aircraft movement is passed on");
     show();
     auto win = (int (*)())GetProcAddress(x, "FakeWindow"); auto at = (void (*)(int, int, int))GetProcAddress(x, "FakePanel"); auto picture = (bool (*)(const char*))GetProcAddress(x, "FakePicture"); auto msg = (void (*)(int, int, void*))GetProcAddress(p, "XPluginReceiveMessage");
-    const char* item = "Show / hide panel (sharpness)"; auto press = [&](int px, int py) { at(px, py, 1); at(px, py, 3); };
+    const char* item = "Show / hide panel (sharpness, picture)"; auto press = [&](int px, int py) { at(px, py, 1); at(px, py, 3); };
     expect(click(item) && win() == 5, "panel opens as a VR window"); expect(picture("panel.bmp"), "panel draws without OpenGL errors");
     press(350, 128); expect(q->wantSharp == 401 && ini(home, "sharpness") == "sharpness = 0.400", "+ button: 38.5% -> 40%, saved");
     press(44, 128); press(44, 128); expect(q->wantSharp == 301 && win() == 5, "- button twice: 30%, panel still open");
     at(200, 128, 1); expect(q->wantSharp == 501, "slider: pressing the middle gives 50% at once"); at(251, 90, 2); expect(q->wantSharp == 751 && ini(home, "sharpness") == "sharpness = 0.300", "dragging changes it live, not saved yet");
     at(900, 128, 2); expect(q->wantSharp == 1001, "dragging past the end stops at 100%"); at(-50, 128, 3); expect(q->wantSharp == 1 && ini(home, "sharpness") == "sharpness = 0.000", "release saves");
     at(200, 128, 2); expect(q->wantSharp == 1, "moving without pressing changes nothing"); expect(cmd("XPTAA/softer") && q->wantSharp == 1 && cmd("XPTAA/sharper") && q->wantSharp == 51, "sharper/softer commands and lower limit");
+    auto wheel = (void (*)(int, int, int))GetProcAddress(x, "FakeWheel"); const int row[5] = {184, 226, 268, 310, 352}; const char* kn[5] = {"brightness", "contrast", "shadows", "highlights", "vibrance"}; bool ok = true;
+    for (int i = 0; i < 5; ++i) { q->wantPic[i] = 0; at(372, row[i], 1); ok &= q->wantPic[i] == 201; at(156, row[i], 2); ok &= q->wantPic[i] == (i == 2 || i == 3 ? 101 : 1); at(318, row[i], 3); int v = i == 2 || i == 3 ? 75 : 50; ok &= q->wantPic[i] == 101 + v && ini(home, kn[i]) == std::string(kn[i]) + " = " + std::to_string(v); }
+    expect(ok, "picture sliders: both ends, live and saved"); expect(q->wantSharp == 51, "and sharpness is left alone"); picture("panel-picture.bmp");
+    at(266, row[0], 1); at(266, row[0], 3); expect(q->wantPic[0] == 101, "slider catches at 0"); wheel(266, row[1], -3); expect(q->wantPic[1] == 148 && ini(home, "contrast") == "contrast = 47", "mouse wheel changes the slider under it");
+    press(264, 398); ok = true; for (int i = 0; i < 5; ++i) ok &= q->wantPic[i] == 101 && ini(home, kn[i]) == std::string(kn[i]) + " = 0"; expect(ok && q->wantSharp == 51, "Reset picture: all five back to 0, sharpness kept");
     press(200, 38); expect(q->wantActive == 1, "panel button turns TAA off"); picture("panel-off.bmp"); press(200, 38); expect(q->wantActive == 2, "and on again");
     expect(cmd("XPTAA/panel") && win() == -1 && cmd("XPTAA/panel") && win() == 5, "panel command hides and shows it"); msg(0, 110, nullptr); expect(win() == -1, "panel closes when leaving VR"); at(200, 128, 1); at(200, 128, 3);
     expect(click("TAA on") && q->wantActive == 1 && ini(home, "enabled") == "enabled = 0", "TAA off, saved");

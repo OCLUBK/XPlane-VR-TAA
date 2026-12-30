@@ -10,6 +10,7 @@ $bat = "$root\obj\build.cmd"
 call "$vs\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul || exit /b 1
 cd /d "$root\obj"
 fxc /nologo /O3 /T vs_5_0 /E VS /Vn g_VS /Fh vs.h "$PSScriptRoot\taa.hlsl" >nul || exit /b 1
+fxc /nologo /O3 /T vs_5_0 /E VS_Mask /Vn g_VS_Mask /Fh vs_mask.h "$PSScriptRoot\taa.hlsl" >nul || exit /b 1
 fxc /nologo /O3 /T ps_5_0 /E PS_Resolve /Vn g_PS_Resolve /Fh ps_resolve.h "$PSScriptRoot\taa.hlsl" >nul || exit /b 1
 fxc /nologo /O3 /T ps_5_0 /E PS_Sharpen /Vn g_PS_Sharpen /Fh ps_sharpen.h "$PSScriptRoot\taa.hlsl" >nul || exit /b 1
 fxc /nologo /O3 /T ps_5_0 /E PS_Measure /Vn g_PS_Measure /Fh ps_measure.h "$PSScriptRoot\taa.hlsl" >nul || exit /b 1

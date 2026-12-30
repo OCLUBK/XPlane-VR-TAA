@@ -55,6 +55,7 @@ API float XPLMMeasureString(int, const char* s, int n) { SIZE z{}; if (dc) GetTe
 API void XPLMDrawString(float* c, int x, int y, const char* s, int*, int) { glColor3fv(c); glRasterPos2i(x, y); glListBase(1000); glCallLists((int)strlen(s), GL_UNSIGNED_BYTE, s); }
 API int FakeWindow() { return winOpen ? winMode : -1; }
 API void FakePanel(int x, int y, int phase) { win.click(&win, win.l + x, win.t - y, phase, win.ref); }   // from the top left corner
+API void FakeWheel(int x, int y, int clicks) { win.wheel(&win, win.l + x, win.t - y, 0, clicks, win.ref); }
 API bool FakePicture(const char* path) {      // software OpenGL into a bitmap
     int W = win.r - win.l, H = win.t - win.b; dc = CreateCompatibleDC(nullptr); BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), W, H, 1, 32, BI_RGB}; void* px; HBITMAP bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &px, nullptr, 0); SelectObject(dc, bm);
     SelectObject(dc, CreateFontA(-15, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY, 0, "Segoe UI")); PIXELFORMATDESCRIPTOR f{sizeof f, 1, PFD_DRAW_TO_BITMAP | PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA, 32};

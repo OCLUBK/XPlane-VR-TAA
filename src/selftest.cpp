@@ -38,15 +38,25 @@ F(rEf)(XrSession, const XrFrameEndInfo* e) {
     static int n = 0; if (++n > 5) for (int k = 0; k < 2; ++k) if (memcmp(&p->views[k].fov, &kFov[k], sizeof(XrFovf)) || !p->views[k].next == keep) ++bad;   // unshifted FOV; depth removed, or kept for VectorXR
     if (grab) {
         ctx->CopyResource(stage, eye[lastRel]); D3D11_MAPPED_SUBRESOURCE m; ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m);
-        got.resize(W * 2 * H); for (int y = 0; y < H; ++y) for (int x = 0; x < W * 2; ++x) got[y * W * 2 + x] = ((uint8_t*)m.pData)[y * m.RowPitch + x * 4 + 1]; if (getenv("DUMP")) { FILE* o; fopen_s(&o, "dump.raw", "wb"); for (int y = 0; y < H; ++y) fwrite((char*)m.pData + y * m.RowPitch, 4, W, o); fclose(o); } ctx->Unmap(stage, 0);
+        got.resize(W * 2 * H); for (int y = 0; y < H; ++y) for (int x = 0; x < W * 2; ++x) got[y * W * 2 + x] = ((uint8_t*)m.pData)[y * m.RowPitch + x * 4 + 1]; if (getenv("PIC")) { extern std::vector<uint8_t> rgbNow; rgbNow.resize(W * 2 * H * 3); for (int y = 0; y < H; ++y) for (int x = 0; x < W * 2; ++x) memcpy(&rgbNow[(y * W * 2 + x) * 3], (uint8_t*)m.pData + y * m.RowPitch + x * 4, 3); } if (getenv("DUMP")) { FILE* o; fopen_s(&o, "dump.raw", "wb"); for (int y = 0; y < H; ++y) fwrite((char*)m.pData + y * m.RowPitch, 4, W, o); fclose(o); } ctx->Unmap(stage, 0);
     }
     return XR_SUCCESS;
 }
+F(rPe)(XrInstance, XrEventDataBuffer*); F(rVm)(XrSession, XrViewConfigurationType, uint32_t, XrVisibilityMaskTypeKHR, XrVisibilityMaskKHR*);
 F(rG)(XrInstance, const char* n, PFN_xrVoidFunction* f) {
 #define M(a, b) if (!strcmp(n, a)) { *f = (PFN_xrVoidFunction)b; return XR_SUCCESS; }
+    M("xrPollEvent", rPe) if (getenv("MASK") && (atoi(getenv("MASK")) & 1)) { M("xrGetVisibilityMaskKHR", rVm) }
     M("xrDestroyInstance", rDI) M("xrCreateSession", rCS) M("xrDestroySession", rDS) M("xrCreateSwapchain", rCSc) M("xrDestroySwapchain", rDSc) M("xrEnumerateSwapchainImages", rEn)
     M("xrAcquireSwapchainImage", rAq) M("xrReleaseSwapchainImage", rRl) M("xrWaitFrame", rWf) M("xrLocateViews", rLv) M("xrEndFrame", rEf) return XR_ERROR_FUNCTION_UNSUPPORTED; }
-F(rCr)(const XrInstanceCreateInfo*, const XrApiLayerCreateInfo*, XrInstance* i) { *i = (XrInstance)1; return XR_SUCCESS; }
+static const int kMask = getenv("MASK") ? atoi(getenv("MASK")) : 0; static float mr = .8f; static bool changed = false; static int asked = 0;
+F(rCr)(const XrInstanceCreateInfo* c, const XrApiLayerCreateInfo*, XrInstance* i) { for (uint32_t k = 0; k < c->enabledExtensionCount; ++k) if (!(kMask & 1)) return XR_ERROR_EXTENSION_NOT_PRESENT; *i = (XrInstance)1; return XR_SUCCESS; }
+static void corner(int e, int k, float g, float* x, float* y) { float l = tanf(kFov[e].angleLeft), r = tanf(kFov[e].angleRight), u = tanf(kFov[e].angleUp), d = tanf(kFov[e].angleDown), a = (k + .5f) * .78539816f; *x = (l + r) / 2 + (r - l) / 2 * g * mr / .92388f * cosf(a); *y = (u + d) / 2 + (u - d) / 2 * g * mr / .92388f * sinf(a); }   // octagon
+static bool inMask(int e, float x, float y, float g) { for (int k = 0; k < 8; ++k) { float a, b, c, d; corner(e, k, g, &a, &b); corner(e, (k + 1) % 8, g, &c, &d); if ((c - a) * (y - b) - (d - b) * (x - a) < 0) return false; } return true; }
+F(rVm)(XrSession, XrViewConfigurationType, uint32_t e, XrVisibilityMaskTypeKHR t, XrVisibilityMaskKHR* m) {
+    if (t != XR_VISIBILITY_MASK_TYPE_VISIBLE_TRIANGLE_MESH_KHR) ++bad; ++asked; m->vertexCountOutput = 8; m->indexCountOutput = 18; if (!m->vertexCapacityInput) return XR_SUCCESS; if (m->vertexCapacityInput < 8 || m->indexCapacityInput < 18) return XR_ERROR_SIZE_INSUFFICIENT;
+    for (int k = 0; k < 8; ++k) corner(e, k, 1, &m->vertices[k].x, &m->vertices[k].y); for (int k = 0; k < 6; ++k) { m->indices[k * 3] = 0; m->indices[k * 3 + 1] = k + 1; m->indices[k * 3 + 2] = k + 2; } return XR_SUCCESS; }
+F(rPe)(XrInstance, XrEventDataBuffer* e) { if (!changed) return XR_EVENT_UNAVAILABLE; changed = false; e->type = XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR; return XR_SUCCESS; }
+
 
 // Scene: a slatted panel 0.7 m away in front of a slanted checker wall 20 m away.
 struct Cam { float yaw, x, y; double z; };      // wall camera when the aircraft itself moves
@@ -69,6 +79,23 @@ static float shade(const XrPosef& p, float tx, float ty, float* invz) {
 }
 static uint8_t srgb(float l) { return (uint8_t)(255 * (l <= .0031308f ? 12.92f * l : 1.055f * powf(l, 1 / 2.4f) - .055f) + .5f); }
 static void tb(const XrFovf& f, float* l, float* t, float* w, float* h) { *l = tanf(f.angleLeft); *t = tanf(f.angleUp); *w = tanf(f.angleRight) - *l; *h = tanf(f.angleDown) - *t; }
+
+static const bool picTest = getenv("PIC") != nullptr; std::vector<uint8_t> rgbNow; static std::vector<uint8_t>& rgb = rgbNow;
+static float curve(float l, const float* p) { float b = p[0]; l = b >= 0 ? l * (1 + 1.5f * b) / (1 + 1.5f * b * l) : l / (1 - 1.5f * b * (1 - l)); l += p[1] * (l * l * (3 - 2 * l) - l); float d = 1 - l; l += 2 * p[2] * l * d * d * d; return l - .3f * p[3] * l * l * l; }
+static void picOf(const uint8_t* in, const float* p, float* out) {
+    float c[3], l0, l; for (int i = 0; i < 3; ++i) { float s = in[i] / 255.f; c[i] = sqrtf(s <= .04045f ? s / 12.92f : powf((s + .055f) / 1.055f, 2.4f)); } l0 = .25f * c[0] + .6f * c[1] + .15f * c[2]; l = curve(l0, p); for (float& x : c) x *= l / (l0 > 1e-4f ? l0 : 1e-4f);
+    auto hi = [&] { return c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]); }; float lo = c[0] < c[1] ? (c[0] < c[2] ? c[0] : c[2]) : (c[1] < c[2] ? c[1] : c[2]), sat = hi() - lo; sat = sat > 1 ? 1 : sat < 0 ? 0 : sat;
+    float k = p[4] >= 0 ? 1 + p[4] * (1 - sat) : 1 + p[4] * (1 - .5f * sat); for (float& x : c) x = l + (x - l) * k; float m = hi(); if (m > 1) for (float& x : c) x = l + (x - l) * (1 - l) / (m - l > 1e-4f ? m - l : 1e-4f);
+    for (int i = 0; i < 3; ++i) { float x = c[i] < 0 ? 0 : c[i] > 1 ? 1 : c[i]; x *= x; out[i] = 255 * (x <= .0031308f ? 12.92f * x : 1.055f * powf(x, 1 / 2.4f) - .055f); }
+}
+static int picMain(int f) {      // returns errors; called after each frame
+    static const int set[9][5] = {{0, 0, 0, 0, 0}, {60, 0, 0, 0, 0}, {-60, 0, 0, 0, 0}, {0, 70, 0, 0, 0}, {0, -70, 0, 0, 0}, {0, 0, 80, 0, 0}, {0, 0, 0, 80, 0}, {0, 0, 0, 0, 90}, {40, 30, 60, 50, -50}}; static std::vector<uint8_t> base; static TaaShare* sh = taaOpenShare(); int e = 0;
+    if (f == 40) base = rgb; if (f < 40) return 0; int k = (f - 40) / 5, w = (f - 40) % 5; if (k > 9) return 0;
+    if (w == 4 && f > 40) { const int* s = set[k % 9]; float p[5]; for (int i = 0; i < 5; ++i) p[i] = s[i] / 100.f; double sum = 0, worst = 0; for (size_t o = 0; o < rgb.size(); o += 3) { float q[3]; if (k % 9) picOf(&base[o], p, q); else for (int i = 0; i < 3; ++i) q[i] = base[o + i]; for (int i = 0; i < 3; ++i) { double d = fabs(rgb[o + i] - q[i]); sum += d; if (d > worst) worst = d; } }
+        printf("  %4d %4d %4d %4d %4d: difference from the formula, average %.2f, worst %.1f of 255\n", s[0], s[1], s[2], s[3], s[4], sum / rgb.size(), worst); if (sum / rgb.size() > 1 || worst > (k % 9 ? 6 : 0)) ++e; for (int i = 0; i < 5; ++i) sh->wantPic[i] = set[(k + 1) % 9][i] + 101; }
+    return e;
+}
+static int picCurves() { int e = 0, n = 0; for (int a = -2; a <= 2; ++a) for (int b = -2; b <= 2; ++b) for (int c = 0; c <= 2; ++c) for (int d = 0; d <= 2; ++d) { float p[4] = {a / 2.f, b / 2.f, c / 2.f, d / 2.f}, last = -1e-6f; ++n; for (int i = 0; i <= 1000; ++i) { float v = curve(i / 1000.f, p); if (v < last - 1e-6f || v < -1e-6f || v > 1.00001f) { ++e; break; } last = v; } } printf("  %d combinations of settings: %d that go outside black..white or turn light and dark around\n", n, e); return e; }
 
 int main(int argc, char** argv) {
     fly = argc > 1 && !strncmp(argv[1], "fly", 3); bool move = fly || (argc > 1 && !strcmp(argv[1], "move"));
@@ -98,9 +125,10 @@ int main(int argc, char** argv) {
 
     const float nearZ = 437686.f, farZ = 0.00840396f;
     std::vector<uint32_t> px(W * 2 * H); std::vector<float> dz(W * 2 * H); std::vector<uint8_t> prevGot;
-    double eRaw = 0, eTaa = 0, fRaw = 0, fTaa = 0; int cnt = 0, frames = big ? 400 : 96; std::vector<uint8_t> raw, prevRaw;
+    double eRaw = 0, eTaa = 0, fRaw = 0, fTaa = 0; int cnt = 0, frames = big ? (getenv("FRAMES") ? atoi(getenv("FRAMES")) : 400) : 96; std::vector<uint8_t> raw, prevRaw;
     for (int f = 0; f < frames; ++f) {
         if (argc > 2 && !strcmp(argv[2], "toggle") && (f == 45 || f == 75)) { FILE* o; fopen_s(&o, "taa.ini", "w"); fprintf(o, "enabled=%d\n", f == 75); fclose(o); }
+        if (kMask) { if (kMask == 3 && f == 60) { mr = .9f; changed = true; } static PFN_xrPollEvent pe = nullptr; if (!pe) rq.getInstanceProcAddr(inst, "xrPollEvent", (PFN_xrVoidFunction*)&pe); XrEventDataBuffer eb{XR_TYPE_EVENT_DATA_BUFFER}; pe(inst, &eb); }
         T = f * .033f; float t = f * .033f, yaw = move ? .06f * sinf(t * 1.7f) : 0;
         for (int e = 0; e < 2; ++e) { pose[e].orientation = {0, sinf(yaw / 2), 0, cosf(yaw / 2)}; pose[e].position = {(e ? .03f : -.03f) + (move ? .05f * sinf(t * 2.1f) : 0), move ? .03f * sinf(t * 1.3f) : 0, move ? .02f * sinf(t) : 0}; }
         if (strstr(argv[1], "menu")) { static TaaShare* ms = taaOpenShare(); if (f == 5) ms->wantActive = 1; if (f == 9) { if (ms->active != 1) ++bad; ms->wantActive = 2; ms->wantSharp = 1; } if (f == 30 && (ms->active != 2 || ms->frames < 15 || ms->noDepth)) ++bad; }
@@ -120,7 +148,7 @@ int main(int argc, char** argv) {
             float a, b, tw, th; tb(v[e].fov, &a, &b, &tw, &th);
             for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
                 float iz, c = shade(v[e].pose, a + (x + .5f) / W * tw, b + (y + .5f) / H * th, &iz); uint32_t g = srgb(c); int o = y * W * 2 + e * W + x;
-                px[o] = 0xFF000000u | g * 0x010101u; if (glass && iz < .5f) iz = 1 / .9f; dz[o] = (iz - 1 / nearZ) / (1 / farZ - 1 / nearZ);
+                px[o] = 0xFF000000u | g * 0x010101u; if (picTest) px[o] = 0xFF000000u | (g * (x * 255 / W) / 255) | (g << 8) | ((g * (255 - y * 200 / H) / 255) << 16); if (glass && iz < .5f) iz = 1 / .9f; dz[o] = (iz - 1 / nearZ) / (1 / farZ - 1 / nearZ);
             }
         }
         uint32_t i; aq(c1, nullptr, &i); if (!big || f < 3) ctx->UpdateSubresource(eye[i], 0, nullptr, px.data(), W * 8, 0); rl(c1, nullptr);
@@ -134,12 +162,15 @@ int main(int argc, char** argv) {
         XrFrameEndInfo ee{XR_TYPE_FRAME_END_INFO}; ee.displayTime = fs.predictedDisplayTime; ee.layerCount = 1; ee.layers = ls;
         grab = !big && f >= 40; ef(s, &ee); if (big) { ctx->Flush(); Sleep(4); }
         if (!grab) continue;
+        if (picTest) { bad += picMain(f); if (f == frames - 1) { bad += picCurves(); printf("picture controls: %d errors\n", bad); ds(s); xi(inst); return bad ? 1 : 0; } continue; }
         // Raw comparison image: same pose, one unshifted sample per pixel (what TAA-off looks like).
         raw.resize(W * 2 * H); bool ref = f % 4 < 2; static std::vector<float> pe; if (pe.empty()) pe.assign(W * 2 * H, 0); static double se[4], sf[2]; static int sn[4], fn[2];
         for (int e = 0; e < 2; ++e) {
             float a, b, tw, th, iz; tb(kFov[e], &a, &b, &tw, &th);
             for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
                 int o = y * W * 2 + e * W + x; raw[o] = srgb(shade(pose[e], a + (x + .5f) / W * tw, b + (y + .5f) / H * th, &iz));
+                float mx = a + (x + .5f) / W * tw, my = b + (y + .5f) / H * th; if ((kMask & 1) && !inMask(e, mx, my, 1.08f) && got[o] != (px[o] & 255)) ++bad;     // skipped pixels are left alone
+                if (kMask && !inMask(e, mx, my, kMask == 3 && f < 60 ? 1 : .8f / mr)) continue;
                 if (!ref || x < 8 || y < 8 || x >= W - 8 || y >= H - 8) continue;
                 float r = 0; for (int q = 0; q < 64; ++q) r += sqrtf(shade(pose[e], a + (x + (q % 8 + .5f) / 8) / W * tw, b + (y + (q / 8 + .5f) / 8) / H * th, &iz));
                 r /= 64; float g = srgb(r * r); shade(pose[e], a + (x + .5f) / W * tw, b + (y + .5f) / H * th, &iz); int k = cls; float er = got[o] - g; se[k] += er * er; ++sn[k]; if (f % 4 == 1 && k < 2) { sf[k] += fabsf(er - pe[o]); ++fn[k]; } pe[o] = er; eRaw += (raw[o] - g) * (raw[o] - g); eTaa += (got[o] - g) * (got[o] - g); ++cnt;
@@ -152,7 +183,7 @@ int main(int argc, char** argv) {
             FILE* o; fopen_s(&o, "compare.pgm", "wb"); std::vector<uint8_t> rr(W * H); { float a, b, tw, th, iz; tb(kFov[0], &a, &b, &tw, &th); for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) { float r = 0; for (int q = 0; q < 64; ++q) r += sqrtf(shade(pose[0], a + (x + (q % 8 + .5f) / 8) / W * tw, b + (y + (q / 8 + .5f) / 8) / H * th, &iz)); r /= 64; rr[y * W + x] = srgb(r * r); } } fprintf(o, "P5\n%d %d\n255\n", W * 3, H); for (int y = 0; y < H; ++y) { fwrite(&raw[y * W * 2], 1, W, o); fwrite(&got[y * W * 2], 1, W, o); fwrite(&rr[y * W], 1, W, o); } fclose(o);
         }
     }
-    ds(s); xi(inst);
+    ds(s); xi(inst); if (kMask == 1 && asked != 4) ++bad; if (kMask == 3 && asked != 8) ++bad;
     if (big) printf("%s %dx%d per eye: protocol errors %d (timing is in taa.log)\n", argv[1], W, H, bad);
     else printf("%s: RMS error vs reference: no-AA %.2f, layer output %.2f | frame-to-frame change: no-AA %.3f, layer output %.3f | protocol errors %d\n", argv[1], sqrt(eRaw / cnt), sqrt(eTaa / cnt), fRaw / got.size() / (frames - 41), fTaa / got.size() / (frames - 41), bad);
     return bad ? 1 : 0;

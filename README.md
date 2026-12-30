@@ -4,7 +4,7 @@ Temporal anti-aliasing inside the headset.
 
 ![Illustration: jagged edges without TAA, smooth edges with VR TAA](docs/cover.png)
 
-**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.3.zip`). The green Code button gives you the source code, not the plugin.
+**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.4.zip`). The green Code button gives you the source code, not the plugin.
 
 ## What it does
 
@@ -12,17 +12,27 @@ VR TAA smooths the jagged edges and shimmer you see in VR: panel edges and text,
 
 It works in the cockpit and in flight. The plugin tracks both your head and the aircraft, so the scenery outside is lined up from frame to frame as you fly instead of smearing.
 
-- On/off and sharpness in a floating panel that stays open in VR
+- On/off, sharpness and picture controls in a floating panel that stays open in VR
 - Changes apply instantly and are saved
 - Commands you can assign to a button or key
 - Optional: works with VectorXR and OFXR Bridge frame generation. If one of them is switched on when X-Plane starts, TAA runs first and the generated frames are made from the cleaned-up image. Neither is required, and there is nothing to set up.
+
+## New in 1.4
+
+- Picture controls in the VR panel: Brightness, Contrast, Shadows, Highlights and Vibrance. You see the change while you drag, and it's saved when you let go.
+- Shadows brightens dark areas such as a dim cockpit and mostly leaves the sky alone. Highlights tones down bright sky and clouds.
+- Everything starts at 0, which gives the same picture as 1.3. "Reset picture" puts all five back to 0 and leaves your sharpness alone.
+- They change the whole picture in the headset, not the monitor, and only while TAA is on. One set of values is used for every aircraft, day and night. If another add-on or script changes X-Plane's gamma or colours, the two add up, so you may want to switch that one off.
+- Less wasted work on some headsets. Your lenses can't show the corners of the image. If your headset software says which parts are hidden, TAA now skips them, which saves some GPU time. If it doesn't say, nothing changes.
+- Please note: I couldn't test that last part in a headset, because mine doesn't provide the information. It works in my simulated tests. If the edges of your view look rough or jagged, set `mask = 0` in `XPTAA\taa\taa.ini` (add the line if you kept your old file), restart X-Plane, and please tell me which headset you have.
+- In my tests the picture controls made no measurable difference to GPU time. Version 1.3 is still available if you prefer it.
 
 ## New in 1.3
 
 - Sharper fine detail. Lines thinner than a pixel, such as power lines, antennas, fences and distant runway markings, could fade or disappear in 1.2. They now hold up much better, though they can still soften a little in fast movement.
 - Why it happened: a very thin line falls between the pixels in some frames. When that happened, the step that prevents ghosting took it for something that had moved away and erased it. The plugin now recognises thin lines and keeps them.
 - Shorter trails behind moving objects while your head or the aircraft is moving.
-- Your old sharpness setting may now be too strong. This version keeps more detail on its own, so try turning the sharpness down if the picture looks harsh or small panel text shimmers. I went from 97% to about 45% myself. You can change it in the VR panel while you fly.
+- Your old sharpness setting may now be too strong. This version keeps more detail on its own, so try turning the sharpness down if the picture looks harsh or small panel text shimmers. I went from 97% to about 20% myself. You can change it in the VR panel while you fly.
 - It costs about the same GPU time. Version 1.2 is still available if you prefer it.
 
 ## New in 1.2
@@ -60,7 +70,7 @@ In my tests at 4152 x 3334 per eye on an RTX 4090, it takes about 1.4 to 2.2 ms 
 4. Start X-Plane, switch to VR and open Plugins > VR TAA > Show / hide panel.
 5. The status line should say "running" ("running, with VectorXR" or "running, with OFXR" if you use one of those).
 
-Updating: copy the new folder over the old one. To keep your settings, don't overwrite `XPTAA\taa\taa.ini`.
+Updating: copy the new folder over the old one. To keep your settings, including the picture controls, don't overwrite `XPTAA\taa\taa.ini`.
 
 To uninstall, delete the folder and change the two settings back.
 
@@ -74,10 +84,11 @@ To uninstall, delete the folder and change the two settings back.
 - One user reported good results with X-Plane's own sharpening off and this plugin's sharpness at 100%. That was before version 1.3, which needs less, so start lower.
 - The fix for see-through parts goes by how the picture moves, so it can miss plain areas such as clear sky, and may occasionally pick wrong on cockpit parts.
 - VR only. It does nothing on the monitor.
+- Skipping the hidden parts of the image (new in 1.4) hasn't been tested on a headset that provides that information.
 
 ## Tested on
 
-**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. Version 1.3 has been tested in the default Cessna 172, and 1.2 in the EC135 as well. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
+**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. Versions 1.3 and 1.4 have been tested in the default Cessna 172, and 1.2 in the EC135 as well. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
 
 **Reported working by users:**
 
@@ -126,5 +137,7 @@ You need the Visual Studio 2022 C++ Build Tools. Run `src\build.ps1`, then copy:
 MIT License: free to use, modify and share, including in your own projects. Just keep the license notice with it. See [LICENSE.txt](LICENSE.txt). The OpenXR headers in `include/openxr` are from Khronos, under their own license (Apache-2.0 OR MIT).
 
 VectorXR and OFXR Bridge are separate projects by their own authors, and this plugin is not affiliated with them. Please report problems with the combination here, not to them.
+
+The picture controls and skipping the hidden parts of the image were inspired by OpenXR Toolkit by Matthieu Bucchianeri and Jean-Luc Dupiot. No code was copied from it.
 
 This plugin was developed with the help of Claude, an AI assistant, and tested by me in the headset.

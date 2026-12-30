@@ -7,6 +7,7 @@
 //
 // Stage 1 knows head motion only. The world outside a MOVING aircraft is
 // protected from ghosting by history clipping, not reprojected.
+#define NOMINMAX
 #include <windows.h>
 #include <d3d11_4.h>
 #include <algorithm>
@@ -29,6 +30,7 @@
 #include <openxr/openxr_loader_negotiation.h>
 
 #include "vs.h"
+#include "vs_mask.h"
 #include "ps_resolve.h"
 #include "ps_sharpen.h"
 #include "ps_measure.h"
@@ -49,7 +51,8 @@ static void logf(const char* fmt, ...) {
 template <class T> static void drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
 // ---------------------------------------------------------------- settings
-struct Cfg { int enabled = 1; float blend = .07f, moving = .18f, clip = 1.1f, sharp = .35f, jitter = 1.f; int debug = 0, world = 1, glass = 1, detail = 1; };
+struct Cfg { int enabled = 1; float blend = .07f, moving = .18f, clip = 1.1f, sharp = .35f, jitter = 1.f; int debug = 0, world = 1, glass = 1, detail = 1, mask = 1; float pic[5]{}; };
+static const char* const kPic[5] = {"brightness", "contrast", "shadows", "highlights", "vibrance"};       // -100..100, shadows and highlights 0..100
 static Cfg g_cfg;
 static FILETIME g_cfgTime{};
 static void loadCfg() {
@@ -69,10 +72,12 @@ static void loadCfg() {
         else if (!strcmp(k, "jitter")) c.jitter = cl(v, 0, 1);
         else if (!strcmp(k, "world")) c.world = v != 0;
         else if (!strcmp(k, "glass")) c.glass = v != 0;
+        else if (!strcmp(k, "mask")) c.mask = v != 0;
         else if (!strcmp(k, "debug")) c.debug = (int)v;
+        else for (int i = 0; i < 5; ++i) if (!strcmp(k, kPic[i])) c.pic[i] = cl(v, i == 2 || i == 3 ? 0.f : -100.f, 100) / 100;
     }
     fclose(f); g_cfg = c;
-    logf("SETTINGS: enabled=%d blend=%.2f/%.2f clip=%.2f sharpness=%.2f jitter=%.2f debug=%d world=%d glass=%d detail=%d", c.enabled, c.blend, c.moving, c.clip, c.sharp, c.jitter, c.debug, c.world, c.glass, c.detail);
+    logf("SETTINGS: enabled=%d blend=%.2f/%.2f clip=%.2f sharpness=%.2f jitter=%.2f debug=%d world=%d glass=%d detail=%d mask=%d picture=%.0f/%.0f/%.0f/%.0f/%.0f", c.enabled, c.blend, c.moving, c.clip, c.sharp, c.jitter, c.debug, c.world, c.glass, c.detail, c.mask, c.pic[0] * 100, c.pic[1] * 100, c.pic[2] * 100, c.pic[3] * 100, c.pic[4] * 100);
 }
 
 // ---------------------------------------------------------------- dispatch
@@ -88,6 +93,8 @@ static PFN_xrReleaseSwapchainImage n_Release;
 static PFN_xrWaitFrame n_WaitFrame;
 static PFN_xrLocateViews n_LocateViews;
 static PFN_xrEndFrame n_EndFrame;
+static PFN_xrPollEvent n_PollEvent;                       // these two may be missing
+static PFN_xrGetVisibilityMaskKHR n_GetMask;
 
 // ---------------------------------------------------------------- state
 struct Image { ID3D11Texture2D* tex = nullptr; ID3D11ShaderResourceView* srv = nullptr; ID3D11RenderTargetView* rtv = nullptr; bool triedSrv = false; };
@@ -126,6 +133,13 @@ static const char* kWhy[8] = {"", "no frame record", "view not shifted by us", "
 static bool g_active = true, g_keepDepth = false;     // VectorXR after us uses the depth itself and does not pass it on
 static uint64_t g_endCount = 0;
 
+// ---- visible area: TAA is only drawn where the lenses can show it
+struct Mask { ID3D11Buffer* buf = nullptr; ID3D11ShaderResourceView* srv = nullptr; UINT n = 0; };
+static Mask g_mask[2]; static ID3D11VertexShader* g_vsM;
+static XrFovf g_maskFov[2]; static volatile LONG g_maskAsk = 1; static int g_maskTries = 0, g_maskWait = 0;
+static bool g_maskWas = false;      // was it used last frame
+static const float kMaskGrow = 1.05f, kNever = 60000;   // a little larger than reported: generated frames can look slightly past the edge
+
 // ---------------------------------------------------------------- maths
 static void quatRows(const XrQuaternionf& q, float m[3][3]) {
     float x = q.x, y = q.y, z = q.z, w = q.w;
@@ -155,15 +169,17 @@ static bool makeTarget(Target& t, UINT w, UINT h, DXGI_FORMAT tex, DXGI_FORMAT v
     if (FAILED(g_dev->CreateShaderResourceView(t.tex, &s, &t.srv))) return false;
     return !rt || SUCCEEDED(g_dev->CreateRenderTargetView(t.tex, nullptr, &t.rtv));
 }
+static void dropMask() { for (auto& m : g_mask) { drop(m.srv); drop(m.buf); m.n = 0; } }
 static void gpuShutdown() {
+    dropMask(); drop(g_vsM); g_maskWas = false; g_maskTries = g_maskWait = 0; g_maskAsk = 1;
     for (auto& h : g_hist) dropTarget(h); dropTarget(g_colCopy); dropTarget(g_depCopy); g_hw = g_hh = 0;
     for (auto& t : g_tm) { drop(t.dj); drop(t.a); drop(t.b); t.busy = false; }
     for (auto& p : g_probe) { drop(p.tex); p.busy = false; } dropTarget(g_meas); dropTarget(g_mark); drop(g_psM); g_world.restart();
     drop(g_vs); drop(g_psR); drop(g_psS); drop(g_cb); drop(g_smp); drop(g_rs); drop(g_state); drop(g_mt);
     drop(g_ctx1); drop(g_dev1); drop(g_ctx); drop(g_dev); g_gpuOk = g_failed = false; g_prev.ok = false;
 }
-struct CB { float M[3][4], cur[4], prev[4], rect[4], dep[4], depK[4], prm[4], misc[4], W[3][4], wprm[4], gnd[4], jit[4]; };
-static_assert(sizeof(CB) == 256, "constant buffer layout");
+struct CB { float M[3][4], cur[4], prev[4], rect[4], dep[4], depK[4], prm[4], misc[4], W[3][4], wprm[4], gnd[4], jit[4], pic[4], pic2[4]; };
+static_assert(sizeof(CB) == 288, "constant buffer layout");
 static bool gpuInit() {
     if (g_gpuOk) return true; if (g_failed || !g_dev) return false;
     g_failed = true;
@@ -175,6 +191,7 @@ static bool gpuInit() {
     UINT flags = (g_dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
     HRESULT h = g_dev1->CreateDeviceContextState(flags, &fl, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), &got, &g_state);
     if (SUCCEEDED(h)) h = g_dev->CreateVertexShader(g_VS, sizeof g_VS, nullptr, &g_vs);
+    if (SUCCEEDED(h)) h = g_dev->CreateVertexShader(g_VS_Mask, sizeof g_VS_Mask, nullptr, &g_vsM);
     if (SUCCEEDED(h)) h = g_dev->CreatePixelShader(g_PS_Resolve, sizeof g_PS_Resolve, nullptr, &g_psR);
     if (SUCCEEDED(h)) h = g_dev->CreatePixelShader(g_PS_Sharpen, sizeof g_PS_Sharpen, nullptr, &g_psS);
     if (SUCCEEDED(h)) h = g_dev->CreatePixelShader(g_PS_Measure, sizeof g_PS_Measure, nullptr, &g_psM);
@@ -242,8 +259,58 @@ static void readProbes() {
     }
 }
 
+// Asks the headset software which part of each eye's image can be seen. Anything odd: no mask, the whole image is drawn.
+static bool loadMask(XrSession s, int e, const XrFovf& fov) {
+    XrVisibilityMaskKHR m{XR_TYPE_VISIBILITY_MASK_KHR}; auto ask = [&] { return n_GetMask(s, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, e, XR_VISIBILITY_MASK_TYPE_VISIBLE_TRIANGLE_MESH_KHR, &m); };
+    XrResult r = ask(); if (XR_FAILED(r)) { logf("MASK: eye %d: request failed (%d)", e, r); return false; }
+    if (m.vertexCountOutput < 3 || m.indexCountOutput < 3 || m.vertexCountOutput > 100000 || m.indexCountOutput > 300000) { logf("MASK: eye %d: none given (%u corners, %u indices)", e, m.vertexCountOutput, m.indexCountOutput); return false; }
+    std::vector<XrVector2f> v(m.vertexCountOutput), t; std::vector<uint32_t> ix(m.indexCountOutput);
+    m.vertexCapacityInput = m.vertexCountOutput; m.vertices = v.data(); m.indexCapacityInput = m.indexCountOutput; m.indices = ix.data();
+    r = ask(); if (XR_FAILED(r) || m.vertexCountOutput > v.size() || m.indexCountOutput > ix.size()) { logf("MASK: eye %d: second request failed (%d)", e, r); return false; }
+    ix.resize(m.indexCountOutput / 3 * 3); for (uint32_t i : ix) if (i >= m.vertexCountOutput) { logf("MASK: eye %d: bad index", e); return false; }
+    // Corners are given one metre ahead, so they are tangents. Turn them into -1..1 across the image, y up.
+    float l = tanf(fov.angleLeft), w = tanf(fov.angleRight) - l, d = tanf(fov.angleDown), h = tanf(fov.angleUp) - d;
+    XrVector2f a{1e9f, 1e9f}, b{-1e9f, -1e9f};
+    for (auto& p : v) { p = {(p.x - l) / w * 2 - 1, (p.y - d) / h * 2 - 1}; if (!isfinite(p.x) || !isfinite(p.y)) { logf("MASK: eye %d: bad corner", e); return false; } }
+    for (uint32_t i : ix) { a.x = std::min(a.x, v[i].x); a.y = std::min(a.y, v[i].y); b.x = std::max(b.x, v[i].x); b.y = std::max(b.y, v[i].y); }
+    XrVector2f c{(a.x + b.x) / 2, (a.y + b.y) / 2};
+    auto cover = [&](float g) {      // share of the image inside, on a coarse grid
+        const int N = 200; std::vector<char> hit(N * N); int n = 0;
+        for (size_t i = 0; i + 2 < ix.size(); i += 3) {
+            XrVector2f q[3]; for (int k = 0; k < 3; ++k) q[k] = {((v[ix[i + k]].x - c.x) * g + c.x + 1) / 2 * N, ((v[ix[i + k]].y - c.y) * g + c.y + 1) / 2 * N};
+            float ar = (q[1].x - q[0].x) * (q[2].y - q[0].y) - (q[1].y - q[0].y) * (q[2].x - q[0].x); if (ar == 0) continue;
+            auto lo = [&](float x, float y, float z) { return (int)std::max(0.f, std::min({x, y, z, (float)N})); }; auto hi = [&](float x, float y, float z) { return (int)std::min((float)N, std::max({x, y, z, 0.f}) + 1); };
+            for (int y = lo(q[0].y, q[1].y, q[2].y); y < hi(q[0].y, q[1].y, q[2].y); ++y) for (int x = lo(q[0].x, q[1].x, q[2].x); x < hi(q[0].x, q[1].x, q[2].x); ++x) {
+                bool in = true; for (int k = 0; k < 3; ++k) { auto &A = q[k], &B = q[(k + 1) % 3]; if (((B.x - A.x) * (y + .5f - A.y) - (B.y - A.y) * (x + .5f - A.x)) * ar < 0) in = false; }
+                if (in) hit[y * N + x] = 1;
+            }
+        }
+        for (char x : hit) n += x; return (float)n / (N * N);
+    };
+    float seen = cover(1), drawn = cover(kMaskGrow);
+    logf("MASK: eye %d: %d triangles, %.1f%% of the image can be seen, %.1f%% is drawn; spans x %.2f..%.2f y %.2f..%.2f", e, (int)ix.size() / 3, 100 * seen, 100 * drawn, a.x, b.x, a.y, b.y);
+    if (seen < .4f) { logf("MASK: eye %d: that is too little to be right, not used", e); return false; }
+    if (drawn > .995f) { logf("MASK: eye %d: nothing to skip", e); return false; }
+    for (uint32_t i : ix) t.push_back({(v[i].x - c.x) * kMaskGrow + c.x, (v[i].y - c.y) * kMaskGrow + c.y});
+    D3D11_BUFFER_DESC bd{}; bd.ByteWidth = (UINT)(t.size() * 8); bd.Usage = D3D11_USAGE_IMMUTABLE; bd.BindFlags = D3D11_BIND_SHADER_RESOURCE; bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; bd.StructureByteStride = 8;
+    D3D11_SUBRESOURCE_DATA sd{t.data()}; if (FAILED(g_dev->CreateBuffer(&bd, &sd, &g_mask[e].buf)) || FAILED(g_dev->CreateShaderResourceView(g_mask[e].buf, nullptr, &g_mask[e].srv))) return false;
+    g_mask[e].n = (UINT)t.size(); return true;
+}
+// Before each frame: get the mask if it is new or changed. Returns whether to use it.
+static bool updateMask(XrSession s, const Frame* f) {
+    if (!n_GetMask || !g_cfg.mask) return false;
+    auto far_ = [](float a, float b) { return fabsf(a - b) > 1e-3f; };
+    for (int e = 0; e < 2; ++e) { const XrFovf &a = g_maskFov[e], &b = f->orig[e]; if (far_(a.angleLeft, b.angleLeft) || far_(a.angleRight, b.angleRight) || far_(a.angleUp, b.angleUp) || far_(a.angleDown, b.angleDown)) { g_maskAsk = 1; g_maskTries = 0; } }
+    if (g_maskWait > 0 && --g_maskWait == 0) g_maskAsk = 1;
+    if (InterlockedExchange(&g_maskAsk, 0)) {
+        dropMask(); g_maskWas = false; bool ok = true; for (int e = 0; e < 2; ++e) { g_maskFov[e] = f->orig[e]; ok &= loadMask(s, e, f->orig[e]); }
+        if (!ok) { dropMask(); g_maskWait = ++g_maskTries < 5 ? 100 : 0; } else g_maskWait = 0;     // some headsets only know it a little later
+    }
+    return g_mask[0].n && g_mask[1].n;
+}
+
 // Returns 0 on success, otherwise an index into kWhy.
-static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
+static int resolve(XrSession ses, const XrCompositionLayerProjection* pr, const Frame* f) {
     if (!f || !f->located) return 1;
     for (int e = 0; e < 2; ++e) if (!sameFov(pr->views[e].fov, f->jit[e])) return 2;
     const XrCompositionLayerDepthInfoKHR* di[2]{};
@@ -259,6 +326,7 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
     if (C.held >= (int)C.im.size() || D.held >= (int)D.im.size()) return 3;
     if (C.ci.arraySize != 1 || C.ci.sampleCount != 1 || D.ci.sampleCount != 1 || D.ci.arraySize != 1 || D.ci.format != DXGI_FORMAT_D32_FLOAT) return 3;
     if (!gpuInit()) return 6;
+    bool useMask = updateMask(ses, f);
 
     g_mt->Enter();
     int why = 0; ID3DDeviceContextState* old = nullptr; g_ctx1->SwapDeviceContextState(g_state, &old);
@@ -272,10 +340,14 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
         ID3D11ShaderResourceView* dv = sampleView(D, D.held, g_depCopy, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS, "depth");
         if (!cv || !dv) { why = 6; break; }
         if (g_hw != C.ci.width || g_hh != C.ci.height) {
-            g_hw = C.ci.width; g_hh = C.ci.height; g_prev.ok = false; dropTarget(g_mark);
+            g_hw = C.ci.width; g_hh = C.ci.height; g_prev.ok = false; g_maskWas = false; dropTarget(g_mark);
             if (!makeTarget(g_hist[0], g_hw, g_hh, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, true) ||
                 !makeTarget(g_hist[1], g_hw, g_hh, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, true)) { logf("GPU: history allocation failed"); g_hw = 0; why = 6; break; }
             logf("GPU: history %ux%u, %.0f MB", g_hw, g_hh, 2.0 * g_hw * g_hh * 8 / 1048576);
+        }
+        if (useMask != g_maskWas) {
+            g_maskWas = useMask; g_prev.ok = false; const float never[4] = {0, 0, 0, kNever};      // skipped pixels must never be used as history
+            if (useMask) for (auto& h : g_hist) g_ctx->ClearRenderTargetView(h.rtv, never);
         }
         Timer* tm = nullptr; for (auto& t : g_tm) if (!t.busy && t.dj && t.a && t.b) { tm = &t; break; }
         if (tm) { g_ctx->Begin(tm->dj); g_ctx->End(tm->a); }
@@ -306,6 +378,7 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
             c.wprm[0] = useW ? 1.f : 0.f; c.wprm[1] = 1 / (1.5f * wR); c.wprm[2] = 1 / 1.3f;
             for (int i = 0; i < 3; ++i) c.gnd[i] = A[0][i] * gnd[0] + A[1][i] * gnd[1] + A[2][i] * gnd[2];    // headset -> eye axes
             c.gnd[3] = g_cfg.glass && hist ? 1.f : 0.f; c.jit[0] = f->ox; c.jit[1] = -f->oy; c.jit[2] = (float)g_cfg.detail;
+            for (int i = 0; i < 4; ++i) c.pic[i] = g_cfg.pic[i]; c.pic2[0] = g_cfg.pic[4]; for (float x : g_cfg.pic) if (x != 0) c.pic2[1] = 1; c.pic2[2] = (float)(f->idx % 64);
             tanBox(f->orig[e], c.cur); tanBox(hist ? g_prev.fov[e] : f->orig[e], c.prev);
             const XrRect2Di &r = pr->views[e].subImage.imageRect, &d = di[e]->subImage.imageRect;
             c.rect[0] = (float)r.offset.x; c.rect[1] = (float)r.offset.y; c.rect[2] = (float)r.extent.width; c.rect[3] = (float)r.extent.height;
@@ -314,11 +387,11 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
             float in = isinf(di[e]->nearZ) ? 0 : 1 / di[e]->nearZ, fr = isinf(di[e]->farZ) ? 0 : 1 / di[e]->farZ, sp = di[e]->maxDepth - di[e]->minDepth;
             c.depK[1] = (fr - in) / (sp ? sp : 1); c.depK[0] = in - di[e]->minDepth * c.depK[1];
             c.prm[0] = g_cfg.blend; c.prm[1] = g_cfg.clip; c.prm[2] = g_cfg.sharp; c.prm[3] = hist ? 0.f : 1.f;
-            c.misc[0] = 1.f / g_hw; c.misc[1] = 1.f / g_hh; c.misc[2] = (float)g_cfg.debug; c.misc[3] = g_cfg.moving * (g_cfg.detail ? 1.4f : 1.f);
+            c.misc[0] = 1.f / g_hw; c.misc[1] = 1.f / g_hh; c.misc[2] = g_cfg.debug > 3 ? 0.f : (float)g_cfg.debug; c.misc[3] = g_cfg.moving * (g_cfg.detail ? 1.4f : 1.f);
         }
         QueryPerformanceCounter(&w1); QueryPerformanceFrequency(&wf); g_worldMs += 1000. * (w1.QuadPart - w0.QuadPart) / wf.QuadPart;
         ID3D11ShaderResourceView* none[4]{};
-        bool mark = g_cfg.debug > 1 && (g_mark.tex || makeTarget(g_mark, g_hw, g_hh, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, true));
+        bool mark = (g_cfg.debug == 2 || g_cfg.debug == 3) && (g_mark.tex || makeTarget(g_mark, g_hw, g_hh, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, true));
         if (!mark) { if (g_cfg.debug < 2) dropTarget(g_mark); else for (auto& c : cb) c.misc[2] = 0; }
         g_ctx->ClearState();
         g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -328,7 +401,8 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
             for (int e = 0; e < 2; ++e) {
                 g_ctx->UpdateSubresource(g_cb, 0, nullptr, &cb[e], 0, 0);
                 D3D11_VIEWPORT v{cb[e].rect[0], cb[e].rect[1], cb[e].rect[2], cb[e].rect[3], 0, 1}; g_ctx->RSSetViewports(1, &v);
-                g_ctx->Draw(3, 0);
+                if (useMask) { g_ctx->VSSetShader(g_vsM, nullptr, 0); g_ctx->VSSetShaderResources(0, 1, &g_mask[e].srv); g_ctx->Draw(g_mask[e].n, 0); }
+                else g_ctx->Draw(3, 0);
             }
         };
         int nw = g_cur ^ 1;
@@ -347,6 +421,7 @@ static int resolve(const XrCompositionLayerProjection* pr, const Frame* f) {
         g_ctx->PSSetShaderResources(0, 4, none);
         ID3D11RenderTargetView* noRt = nullptr; g_ctx->OMSetRenderTargets(1, &noRt, nullptr);
         ID3D11ShaderResourceView* in2[4] = {nullptr, nullptr, g_hist[nw].srv, mark ? g_mark.srv : nullptr}; g_ctx->PSSetShaderResources(0, 4, in2);
+        if (useMask && g_cfg.debug == 4) { const float pink[4] = {1, 0, 1, 1}; g_ctx->ClearRenderTargetView(out.rtv, pink); }     // debug 4: what is skipped
         pass(g_psS, out.rtv);
         g_ctx->ClearState(); g_cur = nw;
         if (tm) { g_ctx->End(tm->b); g_ctx->End(tm->dj); tm->busy = true; }
@@ -513,6 +588,7 @@ static void menuRequests() {
     TaaShare* h = g_world.sh; if (!h) return;
     if (LONG a = InterlockedExchange(&h->wantActive, 0)) if ((a == 2) != g_active) setActive(a == 2, "MENU");
     if (LONG v = InterlockedExchange(&h->wantSharp, 0)) { g_cfg.sharp = (v - 1) / 1000.f; logf("MENU: sharpness %.3f", g_cfg.sharp); }
+    for (int i = 0; i < 5; ++i) if (LONG v = InterlockedExchange(&h->wantPic[i], 0)) g_cfg.pic[i] = (v - 101) / 100.f;
     h->active = g_active ? 2 : 1; h->noDepth = g_depSc == XR_NULL_HANDLE;
 }
 static void hotkeys() {
@@ -529,7 +605,7 @@ static void stats(bool force) {
     double s = (double)(t.QuadPart - g_statT0.QuadPart) / q.QuadPart;
     if (s < 10 && !force) return;
     if (g_statFrames) {
-        logf("STATS: %.1f fps, TAA on %.0f%% of frames, TAA GPU cost %.2f ms", g_statFrames / s, 100.0 * g_statTaa / g_statFrames, g_gpuN ? g_gpuMs / g_gpuN : 0.0);
+        logf("STATS: %.1f fps, TAA on %.0f%% of frames, TAA GPU cost %.2f ms%s", g_statFrames / s, 100.0 * g_statTaa / g_statFrames, g_gpuN ? g_gpuMs / g_gpuN : 0.0, g_maskWas ? ", visible area only" : "");
         if (g_statTaa && g_world.count()) logf("   WORLD: aircraft movement used on %.0f%% of frames, timing %+d, mismatch %.4f (older %.4f, same %.4f, newer %.4f, ignoring movement %.4f, %d checks), seat fit %.4f rad %.3f m mode %d, CPU %.3f ms",
             100.0 * g_statWorld / g_statTaa, g_world.lag - 1, g_world.score[g_world.lag], g_world.score[0], g_world.score[1], g_world.score[2], g_world.score[3], g_world.measured, g_world.resRot, g_world.resPos, g_world.combo, g_worldMs / g_statTaa);
         else if (g_statTaa) logf("   WORLD: no data from the motion plugin");
@@ -550,7 +626,7 @@ static XrResult XRAPI_CALL h_EndFrame(XrSession s, const XrFrameEndInfo* ei) {
             ++g_statFrames; Frame* f = findFrame(ei->displayTime, 0);
             bool ours = f && f->taa, done = false;
             {
-                int why = ours ? resolve(pr, f) : 0;
+                int why = ours ? resolve(s, pr, f) : 0;
                 if (why) ++g_skipWhy[why]; else if (ours) { done = true; ++g_statTaa; if (g_world.sh) InterlockedIncrement64(&g_world.sh->frames); }
                 if (!done) g_prev.ok = false;
                 // Resolved images sit on the unshifted grid, so they go out with the unshifted FOV. Depth was
@@ -577,6 +653,11 @@ static XrResult XRAPI_CALL h_EndFrame(XrSession s, const XrFrameEndInfo* ei) {
     }
     return n_EndFrame(s, &e2);
 }
+static XrResult XRAPI_CALL h_PollEvent(XrInstance i, XrEventDataBuffer* ev) {
+    XrResult r = n_PollEvent(i, ev);
+    if (r == XR_SUCCESS && ev && ev->type == XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR) InterlockedExchange(&g_maskAsk, 1);
+    return r;
+}
 static XrResult XRAPI_CALL h_DestroyInstance(XrInstance i) { stats(true); if (g_autoSec > 0) autoSummary(); logf("INSTANCE destroyed"); return n_DestroyInstance(i); }
 
 static XrResult XRAPI_CALL h_gipa(XrInstance inst, const char* name, PFN_xrVoidFunction* fn) {
@@ -589,13 +670,20 @@ static XrResult XRAPI_CALL h_gipa(XrInstance inst, const char* name, PFN_xrVoidF
         {"xrReleaseSwapchainImage", (PFN_xrVoidFunction)h_Release}, {"xrWaitFrame", (PFN_xrVoidFunction)h_WaitFrame},
         {"xrLocateViews", (PFN_xrVoidFunction)h_LocateViews}, {"xrEndFrame", (PFN_xrVoidFunction)h_EndFrame}};
     if (!name || !fn) return XR_ERROR_VALIDATION_FAILURE;
+    if (inst != XR_NULL_HANDLE && n_PollEvent && !strcmp(name, "xrPollEvent")) { *fn = (PFN_xrVoidFunction)h_PollEvent; return XR_SUCCESS; }
     if (inst != XR_NULL_HANDLE) for (auto& e : t) if (!strcmp(e.n, name)) { *fn = e.h; return XR_SUCCESS; }
     return n_gipa ? n_gipa(inst, name, fn) : XR_ERROR_HANDLE_INVALID;
 }
 static XrResult XRAPI_CALL layerCreateInstance(const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* li, XrInstance* inst) {
     if (!li || !li->nextInfo || strcmp(li->nextInfo->layerName, kLayerName)) return XR_ERROR_INITIALIZATION_FAILED;
     XrApiLayerCreateInfo next = *li; next.nextInfo = li->nextInfo->next;
-    XrResult r = li->nextInfo->nextCreateApiLayerInstance(info, &next, inst);
+    // Ask for the visible-area extension too; if the headset software doesn't have it, start exactly as X-Plane asked.
+    XrInstanceCreateInfo more = *info; std::vector<const char*> ext(info->enabledExtensionNames, info->enabledExtensionNames + info->enabledExtensionCount);
+    bool had = false; for (auto* n : ext) had |= !strcmp(n, XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
+    loadCfg(); const bool add = !had && g_cfg.mask;      // left out completely while the mask is off
+    if (add) { ext.push_back(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME); more.enabledExtensionCount = (uint32_t)ext.size(); more.enabledExtensionNames = ext.data(); }
+    XrResult r = li->nextInfo->nextCreateApiLayerInstance(&more, &next, inst); bool maskOk = XR_SUCCEEDED(r);
+    if (!maskOk && add) { next = *li; next.nextInfo = li->nextInfo->next; r = li->nextInfo->nextCreateApiLayerInstance(info, &next, inst); }
     if (XR_FAILED(r)) { logf("xrCreateInstance failed below us: %d", r); return r; }
     n_gipa = li->nextInfo->nextGetInstanceProcAddr;
 #define G(v, n) if (XR_FAILED(n_gipa(*inst, n, (PFN_xrVoidFunction*)&v)) || !v) { logf("missing %s", n); return XR_ERROR_INITIALIZATION_FAILED; }
@@ -604,8 +692,12 @@ static XrResult XRAPI_CALL layerCreateInstance(const XrInstanceCreateInfo* info,
     G(n_Acquire, "xrAcquireSwapchainImage") G(n_Release, "xrReleaseSwapchainImage") G(n_WaitFrame, "xrWaitFrame")
     G(n_LocateViews, "xrLocateViews") G(n_EndFrame, "xrEndFrame")
 #undef G
+    n_PollEvent = nullptr; n_GetMask = nullptr; g_maskAsk = 1;
+    if (XR_FAILED(n_gipa(*inst, "xrPollEvent", (PFN_xrVoidFunction*)&n_PollEvent))) n_PollEvent = nullptr;
+    if (maskOk && g_cfg.mask && XR_FAILED(n_gipa(*inst, "xrGetVisibilityMaskKHR", (PFN_xrVoidFunction*)&n_GetMask))) n_GetMask = nullptr;
+    if (g_cfg.mask) logf("MASK: visible-area extension %s", !n_GetMask ? "not available, the whole image is drawn" : had ? "available (X-Plane uses it too)" : "available (added by TAA)");
     if (!g_world.sh) g_world.sh = taaOpenShare();
-    loadCfg(); g_active = g_cfg.enabled != 0;
+    g_active = g_cfg.enabled != 0;
     char v[32]; size_t vn = 0; if (!getenv_s(&vn, v, "XPTAA_AUTOTEST") && vn) g_autoSec = atof(v);
     if (g_autoSec > 0) logf("AUTO: switching TAA every %.1f s", g_autoSec);
     g_keepDepth = false; for (auto* n = li->nextInfo->next; n; n = n->next) { logf("NEXT LAYER after TAA: %s", n->layerName); if (!strcmp(n->layerName, "XR_APILAYER_DIENERTECH_VECTORXR")) g_keepDepth = true; }

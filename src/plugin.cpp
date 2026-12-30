@@ -2,7 +2,7 @@
 //  1. At start, before X-Plane opens OpenXR, points the OpenXR loader (this process
 //     only) at the TAA layer. If VectorXR or OFXR Bridge is switched on, it is loaded after TAA.
 //  2. Every frame, passes the aircraft's movement to the layer.
-//  3. Menu, commands and a floating panel (stays open in VR): on/off and sharpness, saved in taa\taa.ini.
+//  3. Menu, commands and a floating panel (stays open in VR): on/off, sharpness and picture controls, saved in taa\taa.ini.
 #include "share.h"
 #include <GL/gl.h>
 #include <cmath>
@@ -59,6 +59,8 @@ static void* g_loop; static TaaShare* g_share;
 static std::wstring g_home;        // ...\plugins\XPTAA
 static bool g_admin = false, g_ownSetup = false, g_ofxr = false, g_vector = false;
 static int g_sharp = 385; static bool g_on = true;      // thousandths
+struct Pic { const char *key, *name; int lo, v; };
+static Pic g_pic[5] = {{"brightness", "Brightness", -100, 0}, {"contrast", "Contrast", -100, 0}, {"shadows", "Shadows", 0, 0}, {"highlights", "Highlights", 0, 0}, {"vibrance", "Vibrance", -100, 0}};
 static void *g_menu; static int iOn, iPanel, iStatus; static std::string g_tStatus;
 static LONG64 g_seen = 0; static DWORD g_seenAt = 0;
 enum { kToggle = 1, kSharper, kSofter, kPanel, kCmds = 4 };
@@ -92,6 +94,7 @@ static double getKey(const std::string& t, const char* key, double def) { size_t
 static void save() {
     std::wstring p = g_home + L"\\taa\\taa.ini"; std::string t = readFile(p); char b[16];
     setKey(t, "enabled", g_on ? "1" : "0"); sprintf_s(b, "%.3f", g_sharp / 1000.); setKey(t, "sharpness", b);
+    for (auto& p : g_pic) { sprintf_s(b, "%d", p.v); setKey(t, p.key, b); }
     if (!writeFile(p, t)) say("could not save taa.ini");
 }
 
@@ -161,6 +164,7 @@ static void refresh() {
     if (g_tStatus != s) { g_tStatus = s; SetName(g_menu, iStatus, s, 0); }
 }
 static void setSharp(int v) { g_sharp = v < 0 ? 0 : v > 1000 ? 1000 : v; InterlockedExchange(&g_share->wantSharp, g_sharp + 1); }
+static void setPic(int i, int v) { Pic& p = g_pic[i]; p.v = v < p.lo ? p.lo : v > 100 ? 100 : v; InterlockedExchange(&g_share->wantPic[i], p.v + 101); }
 static void togglePanel();
 static void act(int what) {
     if (what == kPanel) { togglePanel(); return; }
@@ -172,12 +176,14 @@ static void onMenu(void*, void* item) { act((int)(INT_PTR)item); }
 static int onCmd(void*, int phase, void* what) { if (phase == 0) act((int)(INT_PTR)what); return 0; }
 
 // ---------------------------------------------------------------- floating panel
-enum { kW = 400, kH = 210, kFont = 18 };        // xplmFont_Proportional
-static void* g_win; static bool g_drag = false;
+enum { kW = 400, kH = 468, kFont = 18 };        // xplmFont_Proportional
+static void* g_win; static int g_drag = 0;     // 1 = sharpness, 2.. = picture
 struct Box { int l, t, r, b; bool has(int x, int y) const { return x >= l && x <= r && y <= t && y >= b; } };
-struct Layout { Box toggle, minus, plus, track; };
+struct Layout { Box toggle, minus, plus, track, row[5], reset; };
 static Layout layout(int L, int T) {
-    return {{L + 16, T - 14, L + kW - 16, T - 62}, {L + 16, T - 104, L + 72, T - 152}, {L + kW - 72, T - 104, L + kW - 16, T - 152}, {L + 98, T - 104, L + kW - 98, T - 152}};
+    Layout y = {{L + 16, T - 14, L + kW - 16, T - 62}, {L + 16, T - 104, L + 72, T - 152}, {L + kW - 72, T - 104, L + kW - 16, T - 152}, {L + 98, T - 104, L + kW - 98, T - 152}};
+    for (int i = 0; i < 5; ++i) y.row[i] = {L + 156, T - 164 - i * 42, L + kW - 28, T - 204 - i * 42};
+    y.reset = {L + 156, T - 380, L + kW - 28, T - 416}; return y;
 }
 static void quad(const Box& b, float r, float g, float bl, float a = 1) { glColor4f(r, g, bl, a); glBegin(GL_QUADS); glVertex2i(b.l, b.b); glVertex2i(b.l, b.t); glVertex2i(b.r, b.t); glVertex2i(b.r, b.b); glEnd(); }
 static void label(const Box& b, const char* s) { float c[3] = {1, 1, 1}; int w = (int)TextWidth(kFont, s, (int)strlen(s)); Text(c, (b.l + b.r - w) / 2, (b.t + b.b) / 2 - 5, s, nullptr, kFont); }
@@ -190,21 +196,36 @@ static void drawPanel(void* w, void*) {
     quad({y.track.l, mid + 5, y.track.r, mid - 5}, .15f, .17f, .20f); quad({y.track.l, mid + 5, x, mid - 5}, .25f, .60f, .90f); quad({x - 9, mid + 20, x + 9, mid - 20}, .92f, .95f, 1);
     label(y.toggle, g_on ? "TAA is ON  -  press to turn off" : "TAA is OFF  -  press to turn on"); label(y.minus, "-"); label(y.plus, "+");
     char b[48]; sprintf_s(b, "Sharpness  %d%%", (g_sharp + 5) / 10); label({L, T - 72, L + kW, T - 100}, b);
-    float c[3] = {.75f, .80f, .85f}; int wrap = kW - 32; Text(c, L + 16, T - 176, g_tStatus.c_str(), &wrap, kFont);
+    bool any = false;
+    for (int i = 0; i < 5; ++i) {
+        const Pic& p = g_pic[i]; const Box& t = y.row[i]; any |= p.v != 0; int m = (t.t + t.b) / 2, w0 = t.r - t.l, z = t.l + w0 * (0 - p.lo) / (100 - p.lo), k = t.l + w0 * (p.v - p.lo) / (100 - p.lo);
+        quad({t.l, m + 4, t.r, m - 4}, .15f, .17f, .20f); quad({z < k ? z : k, m + 4, z < k ? k : z, m - 4}, .25f, .60f, .90f); if (p.lo < 0) quad({z - 1, m + 9, z + 1, m - 9}, .45f, .50f, .55f);
+        quad({k - 8, m + 15, k + 8, m - 15}, .92f, .95f, 1); float w1[3] = {1, 1, 1}; sprintf_s(b, p.lo < 0 && p.v > 0 ? "%s  +%d" : "%s  %d", p.name, p.v); Text(w1, L + 16, m - 5, b, nullptr, kFont);
+    }
+    if (any) quad(y.reset, .25f, .30f, .38f); else quad(y.reset, .13f, .15f, .18f); label(y.reset, "Reset picture");
+    float c[3] = {.75f, .80f, .85f}; int wrap = kW - 32; Text(c, L + 16, T - 436, g_tStatus.c_str(), &wrap, kFont);
 }
 static int clickPanel(void* w, int x, int y, int phase, void*) {      // 1 press, 2 drag, 3 release
-    int L, T, R, B; WinBox(w, &L, &T, &R, &B); Layout p = layout(L, T); auto slide = [&] { setSharp((int)lround((x - p.track.l) * 100. / (p.track.r - p.track.l)) * 10); };
+    int L, T, R, B; WinBox(w, &L, &T, &R, &B); Layout p = layout(L, T); auto slide = [&] {
+        if (g_drag == 1) { setSharp((int)lround((x - p.track.l) * 100. / (p.track.r - p.track.l)) * 10); return; }
+        int i = g_drag - 2, lo = g_pic[i].lo, v = lo + (int)lround((x - p.row[i].l) * (100. - lo) / (p.row[i].r - p.row[i].l)); setPic(i, abs(v) < 4 ? 0 : v);      // 0 is easy to find
+    };
     if (phase == 1) {
-        g_drag = false; Box s = p.track; s.l -= 14; s.r += 14;      // the ends are easy to hit
-        if (p.toggle.has(x, y)) act(kToggle); else if (p.minus.has(x, y)) act(kSofter); else if (p.plus.has(x, y)) act(kSharper); else if (s.has(x, y)) { g_drag = true; slide(); }
-    } else if (g_drag) { slide(); if (phase == 3) { g_drag = false; save(); } }
+        g_drag = 0; Box s = p.track; s.l -= 14; s.r += 14;      // the ends are easy to hit
+        if (p.toggle.has(x, y)) act(kToggle); else if (p.minus.has(x, y)) act(kSofter); else if (p.plus.has(x, y)) act(kSharper); else if (s.has(x, y)) { g_drag = 1; slide(); }
+        else if (p.reset.has(x, y)) { for (int i = 0; i < 5; ++i) setPic(i, 0); save(); }
+        else for (int i = 0; i < 5; ++i) { s = p.row[i]; s.l -= 14; s.r += 14; if (s.has(x, y)) { g_drag = i + 2; slide(); break; } }
+    } else if (g_drag) { slide(); if (phase == 3) { g_drag = 0; save(); } }
     return 1;
 }
 static int noClick(void*, int, int, int, void*) { return 1; }
 static void noKey(void*, char, int, char, void*, int) {}
 static int noCursor(void*, int, int, void*) { return 0; }
-static int wheelPanel(void*, int, int, int, int clicks, void*) { setSharp(g_sharp + clicks * 10); save(); return 1; }
-static void closePanel() { if (g_win) DelWin(g_win); g_win = nullptr; g_drag = false; }
+static int wheelPanel(void* w, int, int y, int, int clicks, void*) {     // over a picture slider: that one, otherwise sharpness
+    int L, T, R, B; WinBox(w, &L, &T, &R, &B); Layout p = layout(L, T); int at = -1; for (int i = 0; i < 5; ++i) if (y <= p.row[i].t && y >= p.row[i].b) at = i;
+    if (at >= 0) setPic(at, g_pic[at].v + clicks); else setSharp(g_sharp + clicks * 10); save(); return 1;
+}
+static void closePanel() { if (g_win) DelWin(g_win); g_win = nullptr; g_drag = 0; }
 static void openPanel() {       // always a new window, so in VR it appears in front of you
     closePanel(); int l, t, r, b; Screen(&l, &t, &r, &b); int L = (l + r - kW) / 2, T = (t + b + kH) / 2;
     WinDesc d{sizeof(WinDesc), L, T, L + kW, T - kH, 1, drawPanel, clickPanel, noKey, noCursor, wheelPanel, nullptr, 1, 1, noClick};
@@ -228,7 +249,7 @@ static float tick(float, float, int, void*) {
 }
 
 API int XPluginStart(char* name, char* sig, char* desc) {
-    strcpy_s(name, 256, "VR TAA"); strcpy_s(sig, 256, "local.xptaa.motion"); strcpy_s(desc, 256, "Temporal anti-aliasing in the headset, with on/off and sharpness.");
+    strcpy_s(name, 256, "VR TAA"); strcpy_s(sig, 256, "local.xptaa.motion"); strcpy_s(desc, 256, "Temporal anti-aliasing in the headset, with on/off, sharpness and picture controls.");
     HMODULE m = GetModuleHandleA("XPLM_64.dll"); if (!m) return 0;
     bool ok = true; auto g = [&](auto& f, const char* n) { f = (std::remove_reference_t<decltype(f)>)GetProcAddress(m, n); ok &= f != nullptr; };
     g(FindRef, "XPLMFindDataRef"); g(GetD, "XPLMGetDatad"); g(GetF, "XPLMGetDataf"); g(GetI, "XPLMGetDatai");
@@ -252,12 +273,13 @@ API int XPluginStart(char* name, char* sig, char* desc) {
     std::string ini = readFile(g_home + L"\\taa\\taa.ini");
     if (getKey(ini, "debug", 0) != 0) { setKey(ini, "debug", "0"); writeFile(g_home + L"\\taa\\taa.ini", ini); say("debug colours were left on: switched off"); }
     g_on = getKey(ini, "enabled", 1) != 0; g_sharp = (int)lround(getKey(ini, "sharpness", .385) * 1000); g_sharp = g_sharp < 0 ? 0 : g_sharp > 1000 ? 1000 : g_sharp;
+    for (auto& p : g_pic) { p.v = (int)lround(getKey(ini, p.key, 0)); p.v = p.v < p.lo ? p.lo : p.v > 100 ? 100 : p.v; }
     g_admin = elevated(); if (g_admin) say("X-Plane is running as administrator: OpenXR ignores add-on layers then, so TAA cannot load");
     setupOpenXR(true);
 
     void* pm = PluginsMenu(); g_menu = NewMenu("VR TAA", pm, AddItem(pm, "VR TAA", nullptr, 0), onMenu, nullptr);
     auto it = [](void* menu, const char* n, int id) { return AddItem(menu, n, (void*)(INT_PTR)id, 0); };
-    iOn = it(g_menu, "TAA on", kToggle); iPanel = it(g_menu, "Show / hide panel (sharpness)", kPanel);
+    iOn = it(g_menu, "TAA on", kToggle); iPanel = it(g_menu, "Show / hide panel (sharpness, picture)", kPanel);
     AddLine(g_menu); iStatus = AddItem(g_menu, "Status", nullptr, 0); Enable(g_menu, iStatus, 0); refresh();
     const char* cn[kCmds][2] = {{"XPTAA/toggle", "VR TAA: on/off"}, {"XPTAA/sharper", "VR TAA: sharper"}, {"XPTAA/softer", "VR TAA: softer"}, {"XPTAA/panel", "VR TAA: show/hide panel"}};
     for (int i = 0; i < kCmds; ++i) { g_cmd[i] = NewCmd(cn[i][0], cn[i][1]); OnCmd(g_cmd[i], onCmd, 1, (void*)(INT_PTR)(i + 1)); }

@@ -12,6 +12,8 @@ cbuffer CB : register(b0) {
     float4 wprm;         // 1 = use W, 1/far: beyond is world, 1/near: closer is aircraft, tile x (measuring)
     float4 gnd;          // dot(xyz, dir) = invZ of level ground below, w: 1 = look for scenery behind see-through parts
     float4 jit;          // xy = where in the pixel this frame was sampled, pixels from the centre, z: 1 = keep fine detail (0 = as in 1.2)
+    float4 pic;          // brightness, contrast, shadows, highlights: -1..1 or 0..1
+    float4 pic2;         // vibrance, 1 = any of the five is used, frame number for the dither
 };
 Texture2D<float4> Cur : register(t0);
 Texture2D<float>  Dep : register(t1);
@@ -22,6 +24,11 @@ SamplerState Lin : register(s0);
 float4 VS(uint id : SV_VertexID) : SV_Position {
     return float4(id == 1 ? 3.0 : -1.0, id == 2 ? -3.0 : 1.0, 0, 1);
 }
+
+// The part of the image the lenses can show, as triangles. Outside it nothing is drawn, and the history keeps a = NEVER.
+#define NEVER 60000
+StructuredBuffer<float2> Tri : register(t0);
+float4 VS_Mask(uint id : SV_VertexID) : SV_Position { return float4(Tri[id], 0, 1); }
 
 float3 toY(float3 c) { return float3(dot(c, float3(.25, .5, .25)), .5 * c.r - .5 * c.b, -.25 * c.r + .5 * c.g - .25 * c.b); }
 float3 fromY(float3 y) { float t = y.x - y.z; return float3(t + y.y, y.x + y.z, t - y.y); }
@@ -80,9 +87,10 @@ float4 PS_Measure(float4 sv : SV_Position) : SV_Target {
     if (iz > wprm.y) return 0;
     float3 h = movedW(float3(curTan.xy + (float2(q) + .5) / rect.zw * curTan.zw, -1), iz); if (h.z > -1e-4) return 0;
     float2 pu = toPrev(h); if (any(pu < .01) || any(pu > .99)) return 0;
-    float2 p = rect.xy + pu * rect.zw; float3 o = 0;
-    [unroll] for (int j = -1; j <= 1; ++j) [unroll] for (int i = -1; i <= 1; ++i) o += Hist.SampleLevel(Lin, (p + float2(i, j)) * misc.xy, 0).rgb;
-    return float4(dot(abs(m - o) / 9, float3(.25, .5, .25)), 1, 0, 0);
+    float2 p = rect.xy + pu * rect.zw; float4 o = 0;
+    [unroll] for (int j = -1; j <= 1; ++j) [unroll] for (int i = -1; i <= 1; ++i) o += Hist.SampleLevel(Lin, (p + float2(i, j)) * misc.xy, 0);
+    if (o.a > NEVER / 50) return 0;       // touches the part that is never drawn
+    return float4(dot(abs(m - o.rgb) / 9, float3(.25, .5, .25)), 1, 0, 0);
 }
 
 float4 PS_Resolve(float4 sv : SV_Position, out float4 mark : SV_Target1) : SV_Target0 {
@@ -168,6 +176,22 @@ float4 PS_Resolve(float4 sv : SV_Position, out float4 mark : SV_Target1) : SV_Ta
     return float4(max(fromY(lerp(hc, c, a2)), 0), own);
 }
 
+// Picture controls. c is sqrt(linear), so 0.5 is about the middle of what the eye sees. Brightness is changed as a whole and the
+// colour scaled along, so hues stay put. Every curve only rises: no setting can turn light and dark around.
+float3 picture(float3 c, float2 at) {
+    float l0 = dot(c, float3(.25, .6, .15)), l = l0, b = pic.x;
+    l = b >= 0 ? l * (1 + 1.5 * b) / (1 + 1.5 * b * l) : l / (1 - 1.5 * b * (1 - l));
+    l += pic.y * (l * l * (3 - 2 * l) - l);
+    float d = 1 - l; l += 2 * pic.z * l * d * d * d;
+    l -= .3 * pic.w * l * l * l;
+    c *= l / max(l0, 1e-4);
+    float mx = max(c.r, max(c.g, c.b)), sat = mx - min(c.r, min(c.g, c.b)), v = pic2.x;
+    c = l + (c - l) * (v >= 0 ? 1 + v * (1 - saturate(sat)) : 1 + v * (1 - .5 * saturate(sat)));
+    mx = max(c.r, max(c.g, c.b)); if (mx > 1) c = l + (c - l) * (1 - l) / max(mx - l, 1e-4);      // too bright for the display: paler, not another hue
+    float n = frac(52.9829189 * frac(dot(at + 5.588238 * pic2.z, float2(.06711056, .00583715)))) - .5;       // hides steps in dark skies
+    return saturate(c + n / 255);
+}
+
 float4 PS_Sharpen(float4 sv : SV_Position) : SV_Target {
     int2 lo = int2(rect.xy), hi = int2(rect.xy + rect.zw) - 1, p = int2(sv.xy);
     float3 c = Hist.Load(int3(p, 0)).rgb;
@@ -176,6 +200,7 @@ float4 PS_Sharpen(float4 sv : SV_Position) : SV_Target {
     float3 mn = min(c, min(min(n, s), min(w, e))), mxx = max(c, max(max(n, s), max(w, e)));
     float3 k = -sqrt(saturate(min(mn, 1 - mxx) / max(mxx, 1e-3))) * .2 * prm.z;
     float3 o = clamp((c + (n + s + w + e) * k) / (1 + 4 * k), mn, mxx);
+    if (pic2.y > .5) o = picture(o, sv.xy);
     if (misc.z > 1.5) { float3 k3 = Mark.Load(int3(p, 0)).rgb; o = misc.z > 2.5 ? o * k3 : all(k3 == float3(1, 0, 0)) ? k3 : o; }
     return float4(o * o, 1);
 }
