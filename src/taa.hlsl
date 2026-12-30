@@ -14,6 +14,8 @@ cbuffer CB : register(b0) {
     float4 jit;          // xy = where in the pixel this frame was sampled, pixels from the centre, z: 1 = keep fine detail (0 = as in 1.2)
     float4 pic;          // brightness, contrast, shadows, highlights: -1..1 or 0..1
     float4 pic2;         // vibrance, 1 = any of the five is used, frame number for the dither
+    float4 X0, X1, X2;   // outside views: same as M, for the aircraft
+    float4 acf;          // outside views: the aircraft's place, eye axes, and size in metres; size 0 = cockpit view
 };
 Texture2D<float4> Cur : register(t0);
 Texture2D<float>  Dep : register(t1);
@@ -57,6 +59,8 @@ float3 histCatmull(float2 pos) {   // pos: texel position in the texture
 
 float3 movedM(float3 dir, float iz) { return float3(dot(M0.xyz, dir), dot(M1.xyz, dir), dot(M2.xyz, dir)) + float3(M0.w, M1.w, M2.w) * iz; }
 float3 movedW(float3 dir, float iz) { return float3(dot(W0.xyz, dir), dot(W1.xyz, dir), dot(W2.xyz, dir)) + float3(W0.w, W1.w, W2.w) * iz; }
+float3 movedX(float3 dir, float iz) { return float3(dot(X0.xyz, dir), dot(X1.xyz, dir), dot(X2.xyz, dir)) + float3(X0.w, X1.w, X2.w) * iz; }
+bool atAircraft(float3 dir, float iz, float size) { return length(dir / max(iz, 1e-5) - acf.xyz) < size; }
 float2 toPrev(float3 h) { return (h.xy / -h.z - prevTan.xy) / prevTan.zw; }
 
 // How badly last frame disagrees with this one if the surface moved as h says.
@@ -84,8 +88,9 @@ float4 PS_Measure(float4 sv : SV_Position) : SV_Target {
     int2 q = int2((float2(sv.x - wprm.w, sv.y) / float2(96, 64) * .8 + .1) * rect.zw);
     float iz = 0; float3 m = 0;
     [unroll] for (int y = -1; y <= 1; ++y) [unroll] for (int x = -1; x <= 1; ++x) { iz = max(iz, invZAt(q + int2(x, y))); m += sqrt(max(Cur.Load(int3(q + int2(x, y) + int2(rect.xy), 0)).rgb, 0)); }
-    if (iz > wprm.y) return 0;
-    float3 h = movedW(float3(curTan.xy + (float2(q) + .5) / rect.zw * curTan.zw, -1), iz); if (h.z > -1e-4) return 0;
+    float3 dir = float3(curTan.xy + (float2(q) + .5) / rect.zw * curTan.zw, -1);
+    if (acf.w > 0 ? iz > 1. / 8 || atAircraft(dir, iz, acf.w * 1.2) : iz > wprm.y) return 0;
+    float3 h = movedW(dir, iz); if (h.z > -1e-4) return 0;
     float2 pu = toPrev(h); if (any(pu < .01) || any(pu > .99)) return 0;
     float2 p = rect.xy + pu * rect.zw; float4 o = 0;
     [unroll] for (int j = -1; j <= 1; ++j) [unroll] for (int i = -1; i <= 1; ++i) o += Hist.SampleLevel(Lin, (p + float2(i, j)) * misc.xy, 0);
@@ -109,7 +114,17 @@ float4 PS_Resolve(float4 sv : SV_Position, out float4 mark : SV_Target1) : SV_Ta
     float2 uv = (float2(q) + .5) / rect.zw;
     float3 dir = float3(curTan.xy + uv * curTan.zw, -1);
     float3 h = movedM(dir, near); bool world = false;
-    if (wprm.x > .5 && near < wprm.z) {
+    bool plane = false;
+    [branch] if (acf.w > 0) {       // outside view: scenery, the aircraft, and X-Plane's own windows floating near you all move differently
+        float3 hw = movedW(dir, near); plane = atAircraft(dir, near, acf.w); bool close = near > 1. / 8;
+        if (!plane && !close) { h = hw; world = true; }
+        else {
+            float3 mm = m1 / 9, ss = sqrt(max(m2 / 9 - mm * mm, 0)), hx = movedX(dir, near);
+            float bx = plane ? misfit(hx, near, mm, ss) : 1e3, bm = misfit(h, near, mm, ss) + (plane ? .01 : 0), bw = misfit(hw, near, mm, ss) + .01;
+            if (bw < min(bx, bm)) { h = hw; world = true; } else if (bx <= bm) h = hx;
+        }
+    }
+    else if (wprm.x > .5 && near < wprm.z) {
         float3 hw = movedW(dir, near); world = near < wprm.y;
         if (!world) {       // could be wing or ground: take whichever movement fits the picture
             float3 mm = m1 / 9, ss = sqrt(max(m2 / 9 - mm * mm, 0)); world = misfit(hw, near, mm, ss) + .01 < misfit(h, near, mm, ss);
@@ -119,7 +134,7 @@ float4 PS_Resolve(float4 sv : SV_Position, out float4 mark : SV_Target1) : SV_Ta
     // A spinning rotor disc or a window can write its own depth. Then the picture shows scenery, but the depth says it is a few
     // metres away or less. Try the movement of far scenery and of the ground below, and take it only if it clearly fits better.
     bool glass = false;
-    if (gnd.w > .5 && !world && near >= wprm.y) {
+    if (gnd.w > .5 && !world && (acf.w > 0 ? plane : near >= wprm.y)) {
         float2 p0 = toPrev(h); bool ok0 = h.z < -1e-4 && all(p0 >= 0) && all(p0 <= 1);
         float g = max(dot(gnd.xyz, dir), 0), c0 = -1, best = 1e3; float3 hb = h, nine[9]; [unroll] for (int n = 0; n < 9; ++n) nine[n] = 0;
         [loop] for (int k = 0; k < 3; ++k) {

@@ -1,4 +1,5 @@
 // Stand-in for XPLM_64.dll: lets the plugin be loaded, ticked and clicked without X-Plane.
+#define _CRT_SECURE_NO_WARNINGS
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -8,8 +9,13 @@ struct Desc { int size; int phase; float (*fn)(float, float, int, void*); void* 
 static Desc g; static bool on; static char names[64][80]; static int n;
 API void* XPLMFindDataRef(const char* s) { strcpy_s(names[n], s); return names[n++]; }
 API double XPLMGetDatad(void* r) { return strstr((char*)r, "local_x") ? 12345.678 : 1; }
-API float XPLMGetDataf(void* r) { return strstr((char*)r, "position/psi") ? 270.f : strstr((char*)r, "size_z") ? 9.f : 2.f; }
+static float sun = 20; API void FakeSun(float d) { sun = d; }
+API float XPLMGetDataf(void* r) { return strstr((char*)r, "position/psi") ? 270.f : strstr((char*)r, "size_z") ? 9.f : strstr((char*)r, "sun_pitch") ? sun : 2.f; }
+API int XPLMGetDatab(void* r, void* o, int, int n) { if (strstr((char*)r, "acf_ui_name")) strcpy_s((char*)o, n, "Test Plane"); return 10; }
+API void XPLMGetSystemPath(char* p) { strcpy(p, "fakesim\\"); }
 API int XPLMGetDatai(void*) { return 1; }
+static char plane[512] = "C:\\X-Plane 12\\Aircraft\\Laminar Research\\Cessna 172 SP\\Cessna_172SP.acf"; API void FakePlane(const char* p) { strcpy(plane, p); }
+API void XPLMGetNthAircraftModel(int, char* f, char* p) { strcpy(p, plane); const char* s = strrchr(plane, 92); strcpy(f, s ? s + 1 : plane); }
 API void* XPLMCreateFlightLoop(Desc* d) { g = *d; return &g; }
 API void XPLMDestroyFlightLoop(void*) { on = false; }
 API void XPLMScheduleFlightLoop(void*, float i, int) { on = i == -1.f; }
@@ -52,7 +58,8 @@ API void XPLMSetWindowResizingLimits(void*, int, int, int, int) {}
 API void XPLMGetScreenBoundsGlobal(int* l, int* t, int* r, int* b) { *l = 0; *t = 1080; *r = 1920; *b = 0; }
 API void XPLMSetGraphicsState(int, int, int, int, int, int, int) {}
 API float XPLMMeasureString(int, const char* s, int n) { SIZE z{}; if (dc) GetTextExtentPoint32A(dc, s, n, &z); return (float)z.cx; }
-API void XPLMDrawString(float* c, int x, int y, const char* s, int*, int) { glColor3fv(c); glRasterPos2i(x, y); glListBase(1000); glCallLists((int)strlen(s), GL_UNSIGNED_BYTE, s); }
+static std::string drawn; API const char* FakeDrawn() { return drawn.c_str(); }
+API void XPLMDrawString(float* c, int x, int y, const char* s, int*, int) { drawn += s; drawn += "|"; glColor3fv(c); glRasterPos2i(x, y); glListBase(1000); glCallLists((int)strlen(s), GL_UNSIGNED_BYTE, s); }
 API int FakeWindow() { return winOpen ? winMode : -1; }
 API void FakePanel(int x, int y, int phase) { win.click(&win, win.l + x, win.t - y, phase, win.ref); }   // from the top left corner
 API void FakeWheel(int x, int y, int clicks) { win.wheel(&win, win.l + x, win.t - y, 0, clicks, win.ref); }
@@ -61,6 +68,6 @@ API bool FakePicture(const char* path) {      // software OpenGL into a bitmap
     SelectObject(dc, CreateFontA(-15, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY, 0, "Segoe UI")); PIXELFORMATDESCRIPTOR f{sizeof f, 1, PFD_DRAW_TO_BITMAP | PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA, 32};
     SetPixelFormat(dc, ChoosePixelFormat(dc, &f), &f); HGLRC g = wglCreateContext(dc); if (!wglMakeCurrent(dc, g)) return false; wglUseFontBitmapsA(dc, 0, 255, 1000);
     glViewport(0, 0, W, H); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(win.l, win.r, win.b, win.t, -1, 1); glClearColor(.08f, .09f, .11f, 1); glClear(GL_COLOR_BUFFER_BIT); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    win.draw(&win, win.ref); glFinish(); GdiFlush(); bool clean = glGetError() == 0; wglMakeCurrent(nullptr, nullptr); wglDeleteContext(g); dc = nullptr;
+    drawn.clear(); win.draw(&win, win.ref); glFinish(); GdiFlush(); bool clean = glGetError() == 0; wglMakeCurrent(nullptr, nullptr); wglDeleteContext(g); dc = nullptr;
     FILE* o = nullptr; fopen_s(&o, path, "wb"); if (!o) return false; BITMAPFILEHEADER h{0x4D42, (DWORD)(54 + W * H * 4), 0, 0, 54}; fwrite(&h, 14, 1, o); fwrite(&bi.bmiHeader, 40, 1, o); fwrite(px, 4, W * H, o); fclose(o); return clean;
 }

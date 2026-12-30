@@ -40,17 +40,46 @@ inline double angleBetween(const Rt& a, const Rt& b) {   // small-angle safe
     double s = 0; for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) { double d = a.R[i][j] - b.R[i][j]; s += d * d; } return sqrt(s / 2);
 }
 
+// Outside views. The headset's space is then a camera rig B that moves by itself: V = B * H. X-Plane reports the camera of a
+// frame only after that frame has been sent, so B has to be predicted. Several simple guesses run side by side, each is
+// compared with the real camera one frame later, and the one with the smallest recent error is used.
+struct Rig {
+    enum { kGuess = 7 };
+    Rt B1, B2, A1, A2, guess[kGuess]; int have = 0; bool open = false; Rt H, A; LONG64 cam = 0; double err[kGuess]{}; int best = 2, seen = 0; double last = 0;
+    static Rt level(const Rt& a) { double y = atan2(a.R[0][2], a.R[2][2]); Rt o; o.R[0][0] = cos(y); o.R[0][2] = sin(y); o.R[2][0] = -sin(y); o.R[2][2] = cos(y); for (int i = 0; i < 3; ++i) o.t[i] = a.t[i]; return o; }
+    static double apart(const Rt& a, const Rt& b) { double s = 0; for (int i = 0; i < 3; ++i) s += (a.t[i] - b.t[i]) * (a.t[i] - b.t[i]); return angleBetween(a, b) + sqrt(s) / 30; }
+    void restart() { have = 0; open = false; }
+    // The real camera of the previous frame.
+    void truth(const Rt& B) {
+        if (!open) return; open = false;
+        if (have) { for (int g = 0; g < kGuess; ++g) { double e = apart(guess[g], B); err[g] += (e - err[g]) * (seen < 10 ? 1. / (seen + 1) : .1); } ++seen; last = apart(guess[best], B); for (int g = 0; g < kGuess; ++g) if (err[g] < .8 * err[best]) best = g; }
+        B2 = have ? B1 : B; A2 = have ? A1 : A; B1 = B; A1 = A; if (have < 2) ++have;
+        Rt with = B2; for (int i = 0; i < 3; ++i) with.t[i] += A1.t[i] - A2.t[i];
+        if (apart(B1, B2) > .5 && apart(B1, with) > .5) { B2 = B1; A2 = A1; }       // moved neither little nor along with the aircraft: the view was switched, that isn't speed
+    }
+    void predict(const Rt& An) {
+        Rt R1 = mul(inv(A1), B1), R2 = mul(inv(A2), B2), v = mul(inv(B2), B1);
+        guess[0] = B1; guess[1] = mul(B1, v);                                       // stands still, keeps moving
+        guess[2] = mul(An, R1); guess[3] = mul(guess[2], mul(inv(R2), R1));         // fixed to the aircraft, and with its own movement
+        guess[4] = B1; guess[5] = guess[1]; for (int i = 0; i < 3; ++i) { double d = An.t[i] - A1.t[i]; guess[4].t[i] = B1.t[i] + d; guess[5].t[i] = 2 * B1.t[i] - B2.t[i] + d - (A1.t[i] - A2.t[i]); }     // follows its position only
+        guess[6] = mul(level(An), mul(inv(level(A1)), B1));                         // follows position and heading, horizon level
+    }
+};
+
 struct World {
     enum { kCombos = 12, kWindow = 45, kLags = 3 };
-    TaaShare* sh = nullptr; Rt S; bool haveS = false, havePos = false; int combo = 2; double resRot = 0, resPos = 0;
+    TaaShare* sh = nullptr; Rt S; bool haveS = false, havePos = false; int combo = 10; double resRot = 0, resPos = 0;
     struct Row { Rt T[kCombos]; }; std::deque<Row> rows;
     Rt lastHead; LONG64 lastSeq = -1;                       // previous frame, calibrated one frame late
     Rt prevA[kLags]; bool prevOk[kLags]{}; float radius = 10; bool external = false;
     // which sample matches the picture, judged by the picture itself: 0..2 = one older / newest / one newer than at xrLocateViews
     double score[kLags + 1]{}; int measured = 0; int lag = 1; bool trusted = true;
+    struct Judged { double score[kLags + 1]{}; int measured = 0, lag = 1; bool trusted = true; } other;     // the same for the other kind of view
+    Rig rig[kLags][2]; int bare = -1; double stepWas[kLags]{}; Rt X[kLags]; double mid[kLags][3]{}; bool outside = true, cut = false;                 // X: like D, for the aircraft; mid: where it is, headset space
 
-    void reset() { for (auto& p : prevOk) p = false; lastSeq = -1; }
-    void restart() { TaaShare* k = sh; *this = World(); sh = k; }
+    void reset() { for (auto& p : prevOk) p = false; for (auto& r : rig) for (auto& g : r) g.restart(); lastSeq = -1; }
+    void swapJudged() { Judged k; memcpy(k.score, score, sizeof score); k.measured = measured; k.lag = lag; k.trusted = trusted; memcpy(score, other.score, sizeof score); measured = other.measured; lag = other.lag; trusted = other.trusted; other = k; }
+    void restart() { TaaShare* k = sh; bool o = outside; *this = World(); sh = k; outside = o; }
     LONG64 count() const { return sh ? sh->count : 0; }
     bool get(LONG64 i, TaaSample& s) const { LONG64 n = count(); if (i < 0 || i >= n || i < n - 60) return false; s = sh->ring[i % 64]; return true; }
     static Rt acf(const TaaSample& s) { return fromEuler(s.psi, s.theta, s.phi, s.pos[0], s.pos[1], s.pos[2]); }
@@ -89,16 +118,32 @@ struct World {
     // D[c]: static world point, headset space now -> headset space last frame.
     void frame(const XrPosef& l, const XrPosef& r, LONG64 seq, Rt D[kLags], bool ok[kLags]) {
         for (int c = 0; c < kLags; ++c) ok[c] = false;
-        if (!sh || !count()) return;
-        calibrate(); lastHead = headOf(l, r); lastSeq = seq;
+        cut = false; if (!sh || !count()) return;
+        if (!external) calibrate(); lastHead = headOf(l, r); lastSeq = seq;
         TaaSample s; if (!get(seq - 1, s)) { reset(); return; }
-        radius = s.radius; if ((s.external != 0) != external) { external = s.external != 0; rows.clear(); reset(); lastSeq = -1; }
+        radius = s.radius; if ((s.external != 0) != external) { external = s.external != 0; rows.clear(); reset(); swapJudged(); cut = true; }
         double sp = sqrt(s.vel[0] * s.vel[0] + s.vel[1] * s.vel[1] + s.vel[2] * s.vel[2]);
         for (int c = 0; c < kLags; ++c) {
             if (!get(seq - 2 + c, s)) { prevOk[c] = false; continue; }
             Rt A = acf(s); double d = 0; for (int i = 0; i < 3; ++i) d += (A.t[i] - prevA[c].t[i]) * (A.t[i] - prevA[c].t[i]);
             if (prevOk[c] && haveS && !external && sqrt(d) < 3 + .6 * sp) { D[c] = mul(inv(S), mul(mul(inv(prevA[c]), A), S)); ok[c] = true; }   // larger = moved by the sim, not flown
             prevA[c] = A; prevOk[c] = true;
+            if (external && outside) {
+                // rig[c][1]: as if the camera values leave out the head. Both run; the one that predicts clearly better is used.
+                if (bare < 0) bare = combo & 1; Rt H = headOf(l, r); TaaSample v; LONG64 at = seq - 2 + c + ((combo >> 1) & 1); const double step = sqrt(d);
+                bool same = step < 3 + .6 * sp || (stepWas[c] > 0 && fabs(step - stepWas[c]) < .3 * stepWas[c]); stepWas[c] = step;      // a step like the last one is flying too: replay may report no speed
+                for (int m = 0; m < 2; ++m) {
+                    Rig& g = rig[c][m]; auto real = [&](LONG64 i, const Rt& h, Rt& B) { if (!get(i, v)) return false; B = fromEuler(v.camPsi, v.camTheta, v.camPhi, v.cam[0], v.cam[1], v.cam[2]); if (!m) B = mul(B, inv(h)); return true; };
+                    Rt B; if (g.open) { if (real(g.cam, g.H, B)) g.truth(B); else g.restart(); }
+                    if (g.have && same) {
+                        g.predict(A); if (m == bare) {
+                            if (!real(at, H, B)) B = g.guess[g.best]; Rt b = inv(g.B1); D[c] = mul(b, B); X[c] = mul(b, mul(mul(g.A1, inv(A)), B)); Rt i = inv(B); for (int k = 0; k < 3; ++k) mid[c][k] = i.t[k] + i.R[k][0] * A.t[0] + i.R[k][1] * A.t[1] + i.R[k][2] * A.t[2]; ok[c] = true;
+                        }
+                    } else if (g.have) g.restart();
+                    g.H = H; g.A = A; g.cam = at; g.open = true;
+                }
+                const Rig &u = rig[c][bare], &o = rig[c][1 - bare]; if (c == lag && u.seen > 20 && o.err[o.best] < .5 * u.err[u.best] && u.err[u.best] > 5e-5) { bare = 1 - bare; cut = true; }
+            }
         }
     }
     // Level ground below, seen from the headset: 1/distance along a direction d (headset axes) is dot(g, d). Zero = unknown.

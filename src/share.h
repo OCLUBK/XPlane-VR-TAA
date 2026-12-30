@@ -18,14 +18,15 @@ struct TaaShare {
     // menu -> layer, 0 = nothing requested; taken once by the layer
     volatile LONG wantActive;                    // 1 = off, 2 = on
     volatile LONG wantSharp;                     // sharpness in thousandths + 1
-    volatile LONG wantPic[5];                    // brightness, contrast, shadows, highlights, vibrance: -100..100, plus 101
+    volatile LONG picOn;                         // 1 = pic below counts, not the settings file
+    volatile float pic[5];                       // brightness, contrast, shadows, highlights, vibrance: -1..1
     // layer -> menu
     volatile LONG active;                        // 0 = layer not running yet, 1 = off, 2 = on
     volatile LONG noDepth;                       // 1 = X-Plane sends no depth
     volatile LONG64 frames;                      // frames TAA was applied to
 };
 inline TaaShare* taaOpenShare() {
-    char n[64]; sprintf_s(n, "Local\\XPTAA_motion_v4_%lu", GetCurrentProcessId());
+    char n[64]; sprintf_s(n, "Local\\XPTAA_motion_v5_%lu", GetCurrentProcessId());
     HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(TaaShare), n);
     return h ? (TaaShare*)MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(TaaShare)) : nullptr;   // kept until the process ends
 }

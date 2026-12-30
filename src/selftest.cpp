@@ -62,6 +62,7 @@ F(rPe)(XrInstance, XrEventDataBuffer* e) { if (!changed) return XR_EVENT_UNAVAIL
 struct Cam { float yaw, x, y; double z; };      // wall camera when the aircraft itself moves
 static bool fly = false; static const bool glass = getenv("GLASS") != nullptr, ground = getenv("GROUND") != nullptr; static Cam wcam[2];
 static const bool detail = getenv("DETAIL") != nullptr, mover = getenv("MOVER") != nullptr; static float T = 0; static int cls = 0;   // cls: 0 world, 1 panel, 2 mover, 3 where the mover just was
+static bool outv = false; static Cam acam[2];
 static float mdist() { static const float d = getenv("MDIST") ? (float)atof(getenv("MDIST")) : 1.02f; return d; }
 static float wall(float x, float y, float base, float* invz) {
     cls = 0; if (detail) { float a = (x * .8f + y * .6f) / .9f; a -= floorf(a); if (a < .045f) base = .04f; }
@@ -72,7 +73,11 @@ static float shade(const XrPosef& p, float tx, float ty, float* invz) {
     float a = 2 * asinf(p.orientation.y), c = cosf(a), s = sinf(a), dx = c * tx - s, dz = -s * tx - c, dy = ty;   // yaw only
     float k = (-0.7f - p.position.z) / dz, x = p.position.x + dx * k, y = p.position.y + dy * k;
     float u = x * .94f + y * .34f; float fr = u / .11f - floorf(u / .11f);
-    if (y < 0 && fr < .55f) { *invz = 1 / k; cls = 1; float g = y / (detail && x * 3 - floorf(x * 3) < .5f ? .012f : .045f) + x * .8f; return (g - floorf(g)) < .5f ? .70f : .12f; }
+    if (outv && !(y < -.3f && fr < .55f)) {      // the aircraft: a striped shape at its own place
+        const Cam& w = acam[&p == &pose[1] || p.position.x == pose[1].position.x]; float c2 = cosf(w.yaw), s2 = sinf(w.yaw), ex = c2 * tx - s2, ez = -s2 * tx - c2, k2 = (float)-w.z / ez, ax = w.x + ex * k2, ay = w.y + dy * k2;
+        if (k2 > 0 && ((fabsf(ax) < 4.5f && fabsf(ay) < .7f) || (fabsf(ax) < .35f && ay > 0 && ay < 2.5f))) { *invz = 1 / k2; cls = 2; float g = ax / .45f + ay / .3f; return g - floorf(g) < .5f ? .75f : .15f; }
+    }
+    if (y < (outv ? -.3f : 0.f) && fr < .55f) { *invz = 1 / k; cls = 1; float g = y / (detail && x * 3 - floorf(x * 3) < .5f ? .012f : .045f) + x * .8f; return (g - floorf(g)) < .5f ? .70f : .12f; }
     if (fly) { const Cam& w = wcam[&p == &pose[1] || p.position.x == pose[1].position.x]; c = cosf(w.yaw); s = sinf(w.yaw); dx = c * tx - s; dz = -s * tx - c; k = (-20.f - (float)w.z) / dz; if (ground) { k = dy < -.0375f ? (-30.f - w.y) / dy : 800.f; } x = w.x + dx * k; y = w.y + dy * k; *invz = 1 / k; if (ground) { float z = (float)w.z + dz * k, m = k >= 800 ? 40.f : 4.f; int q = (int)floorf((x * .97f + (k >= 800 ? y : z) * .24f) / m) + (int)floorf(((k >= 800 ? y : z) * .97f - x * .24f) / m); return q & 1 ? .75f : .3f; } }
     else { k = (-20.f - p.position.z) / dz; x = p.position.x + dx * k; y = p.position.y + dy * k; *invz = 1 / k; }
     int q = (int)floorf((x * .97f + y * .24f) / 1.3f) + (int)floorf((y * .97f - x * .24f) / 1.3f); return wall(x, y, q & 1 ? .85f : .25f, invz);
@@ -88,17 +93,21 @@ static void picOf(const uint8_t* in, const float* p, float* out) {
     float k = p[4] >= 0 ? 1 + p[4] * (1 - sat) : 1 + p[4] * (1 - .5f * sat); for (float& x : c) x = l + (x - l) * k; float m = hi(); if (m > 1) for (float& x : c) x = l + (x - l) * (1 - l) / (m - l > 1e-4f ? m - l : 1e-4f);
     for (int i = 0; i < 3; ++i) { float x = c[i] < 0 ? 0 : c[i] > 1 ? 1 : c[i]; x *= x; out[i] = 255 * (x <= .0031308f ? 12.92f * x : 1.055f * powf(x, 1 / 2.4f) - .055f); }
 }
+static double picDiff(const std::vector<uint8_t>& base, const int* s) { float p[5], q[3]; double sum = 0; for (int i = 0; i < 5; ++i) p[i] = s[i] / 100.f; for (size_t o = 0; o < rgb.size(); o += 3) { picOf(&base[o], p, q); for (int i = 0; i < 3; ++i) sum += fabs(rgb[o + i] - q[i]); } return sum / rgb.size(); }
 static int picMain(int f) {      // returns errors; called after each frame
     static const int set[9][5] = {{0, 0, 0, 0, 0}, {60, 0, 0, 0, 0}, {-60, 0, 0, 0, 0}, {0, 70, 0, 0, 0}, {0, -70, 0, 0, 0}, {0, 0, 80, 0, 0}, {0, 0, 0, 80, 0}, {0, 0, 0, 0, 90}, {40, 30, 60, 50, -50}}; static std::vector<uint8_t> base; static TaaShare* sh = taaOpenShare(); int e = 0;
-    if (f == 40) base = rgb; if (f < 40) return 0; int k = (f - 40) / 5, w = (f - 40) % 5; if (k > 9) return 0;
+    if (f == 40) base = rgb; if (f < 40) return 0; int k = (f - 40) / 5, w = (f - 40) % 5;
+    if (f == 100 || f == 112 || f == 114 || f == 145) { bool menu = f == 112 || f == 114, half = f == 114; double d = picDiff(base, set[1]); bool ok = menu ? rgb == base : d < 1; if (half) ok = rgb == base; printf("  %s: %s (%.2f)\n", f == 100 ? "plugin silent for 6 frames, a hitch: picture stays" : f == 145 ? "back in the cockpit: picture is back" : "menu, plugin silent: X-Plane's own colours", ok ? "ok" : "FAILED", d); return !ok; }
+    if (f == 125) { double d = picDiff(base, set[1]); bool ok = d > 1 && rgb != base; printf("  fading in: %s\n", ok ? "ok" : "FAILED"); return !ok; }
+    if (k > 9) return 0;
     if (w == 4 && f > 40) { const int* s = set[k % 9]; float p[5]; for (int i = 0; i < 5; ++i) p[i] = s[i] / 100.f; double sum = 0, worst = 0; for (size_t o = 0; o < rgb.size(); o += 3) { float q[3]; if (k % 9) picOf(&base[o], p, q); else for (int i = 0; i < 3; ++i) q[i] = base[o + i]; for (int i = 0; i < 3; ++i) { double d = fabs(rgb[o + i] - q[i]); sum += d; if (d > worst) worst = d; } }
-        printf("  %4d %4d %4d %4d %4d: difference from the formula, average %.2f, worst %.1f of 255\n", s[0], s[1], s[2], s[3], s[4], sum / rgb.size(), worst); if (sum / rgb.size() > 1 || worst > (k % 9 ? 6 : 0)) ++e; for (int i = 0; i < 5; ++i) sh->wantPic[i] = set[(k + 1) % 9][i] + 101; }
+        printf("  %4d %4d %4d %4d %4d: difference from the formula, average %.2f, worst %.1f of 255\n", s[0], s[1], s[2], s[3], s[4], sum / rgb.size(), worst); if (sum / rgb.size() > 1 || worst > (k % 9 ? 6 : 0)) ++e; for (int i = 0; i < 5; ++i) { sh->pic[i] = set[(k + 1) % 9][i] / 100.f; sh->picOn = 1; } }
     return e;
 }
 static int picCurves() { int e = 0, n = 0; for (int a = -2; a <= 2; ++a) for (int b = -2; b <= 2; ++b) for (int c = 0; c <= 2; ++c) for (int d = 0; d <= 2; ++d) { float p[4] = {a / 2.f, b / 2.f, c / 2.f, d / 2.f}, last = -1e-6f; ++n; for (int i = 0; i <= 1000; ++i) { float v = curve(i / 1000.f, p); if (v < last - 1e-6f || v < -1e-6f || v > 1.00001f) { ++e; break; } last = v; } } printf("  %d combinations of settings: %d that go outside black..white or turn light and dark around\n", n, e); return e; }
 
 int main(int argc, char** argv) {
-    fly = argc > 1 && !strncmp(argv[1], "fly", 3); bool move = fly || (argc > 1 && !strcmp(argv[1], "move"));
+    fly = argc > 1 && !strncmp(argv[1], "fly", 3); outv = argc > 1 && !strncmp(argv[1], "out", 3); fly |= outv; bool tower = outv && strstr(argv[1], "tower"); bool move = fly || (argc > 1 && !strcmp(argv[1], "move"));
     bool late = argc > 1 && strstr(argv[1], "late"), nohead = argc > 1 && strstr(argv[1], "nohead"), noplug = argc > 1 && strstr(argv[1], "noplug");
     TaaShare* sh = fly && !noplug ? taaOpenShare() : nullptr; Rt prevV; double ax = 0; if (argc > 3) { W = atoi(argv[2]); H = atoi(argv[3]); }
     bool big = W > 2000;            // timing only
@@ -125,15 +134,24 @@ int main(int argc, char** argv) {
 
     const float nearZ = 437686.f, farZ = 0.00840396f;
     std::vector<uint32_t> px(W * 2 * H); std::vector<float> dz(W * 2 * H); std::vector<uint8_t> prevGot;
-    double eRaw = 0, eTaa = 0, fRaw = 0, fTaa = 0; int cnt = 0, frames = big ? (getenv("FRAMES") ? atoi(getenv("FRAMES")) : 400) : 96; std::vector<uint8_t> raw, prevRaw;
+    double eRaw = 0, eTaa = 0, fRaw = 0, fTaa = 0; int cnt = 0, frames = big ? (getenv("FRAMES") ? atoi(getenv("FRAMES")) : 400) : picTest ? 150 : 96; std::vector<uint8_t> raw, prevRaw;
     for (int f = 0; f < frames; ++f) {
         if (argc > 2 && !strcmp(argv[2], "toggle") && (f == 45 || f == 75)) { FILE* o; fopen_s(&o, "taa.ini", "w"); fprintf(o, "enabled=%d\n", f == 75); fclose(o); }
         if (kMask) { if (kMask == 3 && f == 60) { mr = .9f; changed = true; } static PFN_xrPollEvent pe = nullptr; if (!pe) rq.getInstanceProcAddr(inst, "xrPollEvent", (PFN_xrVoidFunction*)&pe); XrEventDataBuffer eb{XR_TYPE_EVENT_DATA_BUFFER}; pe(inst, &eb); }
         T = f * .033f; float t = f * .033f, yaw = move ? .06f * sinf(t * 1.7f) : 0;
         for (int e = 0; e < 2; ++e) { pose[e].orientation = {0, sinf(yaw / 2), 0, cosf(yaw / 2)}; pose[e].position = {(e ? .03f : -.03f) + (move ? .05f * sinf(t * 2.1f) : 0), move ? .03f * sinf(t * 1.3f) : 0, move ? .02f * sinf(t) : 0}; }
         if (strstr(argv[1], "menu")) { static TaaShare* ms = taaOpenShare(); if (f == 5) ms->wantActive = 1; if (f == 9) { if (ms->active != 1) ++bad; ms->wantActive = 2; ms->wantSharp = 1; } if (f == 30 && (ms->active != 2 || ms->frames < 15 || ms->noDepth)) ++bad; }
-        TaaSample smp{};
-        if (fly) {      // aircraft: 6 m/s sideways with uneven frame times, turning; seat turned 11 degrees in the aircraft
+        TaaSample smp{}; if (picTest && (f < 95 || f >= 115)) { static TaaShare* ps = taaOpenShare(); ps->picOn = 1; InterlockedIncrement64(&ps->count); }     // 95 to 114: a menu
+        if (outv) {
+            auto axAt = [&](int g) { double a = 0; for (int k = 0; k <= g; ++k) a += (strstr(argv[1], "fast") ? 600 : 6) * .033 * (1 + (strstr(argv[1], "fast") ? .1 : 1) * .4 * sin(k * 1.9)); return a; };
+            auto plane = [&](int g) { double u = g * .033; return fromEuler(6 * sin(u * .9), 0, 0, axAt(g), .2 * sin(u * 2), .3 * sin(u)); };
+            auto rigAt = [&](int g) { double u = g * .033; return tower ? fromEuler(0, 0, 0, axAt(68), 1, 15) : fromEuler(4 * sin(u * .9 - .3), 0, 0, axAt(g) + .5 * sin(u * .7), 1 + .2 * sin(u * 1.1), 15 + .3 * sin(u)); };
+            Rt A = plane(f), B = rigAt(f); static Rt lastV; const double dg = 57.29577951308232;
+            for (int e = 0; e < 2; ++e) { const XrPosef& q = pose[e]; Rt E = mul(B, fromQuat(0, q.orientation.y, 0, q.orientation.w, q.position.x, q.position.y, q.position.z)), F = mul(inv(A), E); wcam[e] = {(float)atan2(E.R[0][2], E.R[0][0]), (float)E.t[0], (float)E.t[1], E.t[2]}; acam[e] = {(float)atan2(F.R[0][2], F.R[0][0]), (float)F.t[0], (float)F.t[1], F.t[2]}; }
+            Rt V = mul(B, headOf(pose[0], pose[1])); if (f == 0) lastV = V; for (int i = 0; i < 3; ++i) { smp.pos[i] = A.t[i]; smp.cam[i] = (float)lastV.t[i]; }
+            smp.psi = (float)(-atan2(A.R[0][2], A.R[0][0]) * dg); smp.camPsi = (float)(-atan2(lastV.R[0][2], lastV.R[0][0]) * dg); smp.vel[0] = 6; smp.radius = 9; smp.external = 1; smp.agl = -1; if (strstr(argv[1], "far")) { smp.pos[0] += 40000; smp.pos[2] -= 40000; smp.cam[0] = (float)(lastV.t[0] + 40000); smp.cam[2] = (float)(lastV.t[2] - 40000); } if (strstr(argv[1], "fast")) smp.vel[0] = 0; lastV = strstr(argv[1], "nohead") ? B : V; if (strstr(argv[1], "bad")) { smp.camPsi += 3 * (float)sin(f * 1.7); smp.cam[0] += (float)sin(f * 2.3); smp.cam[2] += (float)cos(f * 1.1); } if (sh) taaPublish(sh, smp);
+        }
+        if (fly && !outv) {      // aircraft: 6 m/s sideways with uneven frame times, turning; seat turned 11 degrees in the aircraft
             ax += 6 * .033 * (1 + .4 * sin(f * 1.9)); const double dg = 57.29577951308232; double psi = 4 * sin(t * .9);
             Rt A = fromEuler(psi, 0, 0, ax, 0, .3 * sin(t)), S = fromEuler(-11, 0, 0, .3, .5, -.4), Hd = headOf(pose[0], pose[1]), V = nohead ? mul(A, S) : mul(mul(A, S), Hd);
             for (int e = 0; e < 2; ++e) { const XrPosef& q = pose[e]; Rt E = mul(mul(A, S), fromQuat(0, q.orientation.y, 0, q.orientation.w, q.position.x, q.position.y, q.position.z)); wcam[e] = {(float)atan2(E.R[0][2], E.R[0][0]), (float)E.t[0], (float)E.t[1], E.t[2]}; }
@@ -178,7 +196,7 @@ int main(int argc, char** argv) {
         }
         if (!prevGot.empty()) for (size_t o = 0; o < got.size(); ++o) { fRaw += abs(raw[o] - prevRaw[o]); fTaa += abs(got[o] - prevGot[o]); }
         prevGot = got; prevRaw = raw;
-        if (f == frames - 1) { if (detail) { const char* a[] = {"scenery", "cockpit", "moving object", "trail"}; printf("error:"); for (int k = 0; k < 4; ++k) printf(" %s %.2f,", a[k], sn[k] ? sqrt(se[k] / sn[k]) : 0.); printf(" flicker:"); for (int k = 0; k < 2; ++k) printf(" %s %.2f", a[k], fn[k] ? sf[k] / fn[k] : 0.); puts(""); } }
+        if (f == frames - 1) { if (detail || outv) { const char* a[] = {"scenery", outv ? "floating window" : "cockpit", outv ? "aircraft" : "moving object", "trail"}; printf("error:"); for (int k = 0; k < 4; ++k) printf(" %s %.2f,", a[k], sn[k] ? sqrt(se[k] / sn[k]) : 0.); printf(" flicker:"); for (int k = 0; k < 2; ++k) printf(" %s %.2f", a[k], fn[k] ? sf[k] / fn[k] : 0.); puts(""); } }
         if (f == frames - 4) {   // left halves of raw | taa, as PGM
             FILE* o; fopen_s(&o, "compare.pgm", "wb"); std::vector<uint8_t> rr(W * H); { float a, b, tw, th, iz; tb(kFov[0], &a, &b, &tw, &th); for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) { float r = 0; for (int q = 0; q < 64; ++q) r += sqrtf(shade(pose[0], a + (x + (q % 8 + .5f) / 8) / W * tw, b + (y + (q / 8 + .5f) / 8) / H * th, &iz)); r /= 64; rr[y * W + x] = srgb(r * r); } } fprintf(o, "P5\n%d %d\n255\n", W * 3, H); for (int y = 0; y < H; ++y) { fwrite(&raw[y * W * 2], 1, W, o); fwrite(&got[y * W * 2], 1, W, o); fwrite(&rr[y * W], 1, W, o); } fclose(o);
         }

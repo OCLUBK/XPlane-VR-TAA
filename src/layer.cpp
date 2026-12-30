@@ -51,7 +51,7 @@ static void logf(const char* fmt, ...) {
 template <class T> static void drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
 // ---------------------------------------------------------------- settings
-struct Cfg { int enabled = 1; float blend = .07f, moving = .18f, clip = 1.1f, sharp = .35f, jitter = 1.f; int debug = 0, world = 1, glass = 1, detail = 1, mask = 1; float pic[5]{}; };
+struct Cfg { int enabled = 1; float blend = .07f, moving = .18f, clip = 1.1f, sharp = .35f, jitter = 1.f; int debug = 0, world = 1, glass = 1, detail = 1, mask = 1, outside = 1; float pic[5]{}; };
 static const char* const kPic[5] = {"brightness", "contrast", "shadows", "highlights", "vibrance"};       // -100..100, shadows and highlights 0..100
 static Cfg g_cfg;
 static FILETIME g_cfgTime{};
@@ -72,12 +72,13 @@ static void loadCfg() {
         else if (!strcmp(k, "jitter")) c.jitter = cl(v, 0, 1);
         else if (!strcmp(k, "world")) c.world = v != 0;
         else if (!strcmp(k, "glass")) c.glass = v != 0;
+        else if (!strcmp(k, "outside")) c.outside = v != 0;
         else if (!strcmp(k, "mask")) c.mask = v != 0;
         else if (!strcmp(k, "debug")) c.debug = (int)v;
         else for (int i = 0; i < 5; ++i) if (!strcmp(k, kPic[i])) c.pic[i] = cl(v, i == 2 || i == 3 ? 0.f : -100.f, 100) / 100;
     }
     fclose(f); g_cfg = c;
-    logf("SETTINGS: enabled=%d blend=%.2f/%.2f clip=%.2f sharpness=%.2f jitter=%.2f debug=%d world=%d glass=%d detail=%d mask=%d picture=%.0f/%.0f/%.0f/%.0f/%.0f", c.enabled, c.blend, c.moving, c.clip, c.sharp, c.jitter, c.debug, c.world, c.glass, c.detail, c.mask, c.pic[0] * 100, c.pic[1] * 100, c.pic[2] * 100, c.pic[3] * 100, c.pic[4] * 100);
+    logf("SETTINGS: enabled=%d blend=%.2f/%.2f clip=%.2f sharpness=%.2f jitter=%.2f debug=%d world=%d glass=%d detail=%d mask=%d outside=%d picture=%.0f/%.0f/%.0f/%.0f/%.0f", c.enabled, c.blend, c.moving, c.clip, c.sharp, c.jitter, c.debug, c.world, c.glass, c.detail, c.mask, c.outside, c.pic[0] * 100, c.pic[1] * 100, c.pic[2] * 100, c.pic[3] * 100, c.pic[4] * 100);
 }
 
 // ---------------------------------------------------------------- dispatch
@@ -178,8 +179,8 @@ static void gpuShutdown() {
     drop(g_vs); drop(g_psR); drop(g_psS); drop(g_cb); drop(g_smp); drop(g_rs); drop(g_state); drop(g_mt);
     drop(g_ctx1); drop(g_dev1); drop(g_ctx); drop(g_dev); g_gpuOk = g_failed = false; g_prev.ok = false;
 }
-struct CB { float M[3][4], cur[4], prev[4], rect[4], dep[4], depK[4], prm[4], misc[4], W[3][4], wprm[4], gnd[4], jit[4], pic[4], pic2[4]; };
-static_assert(sizeof(CB) == 288, "constant buffer layout");
+struct CB { float M[3][4], cur[4], prev[4], rect[4], dep[4], depK[4], prm[4], misc[4], W[3][4], wprm[4], gnd[4], jit[4], pic[4], pic2[4], X[3][4], acf[4]; };
+static_assert(sizeof(CB) == 352, "constant buffer layout");
 static bool gpuInit() {
     if (g_gpuOk) return true; if (g_failed || !g_dev) return false;
     g_failed = true;
@@ -355,11 +356,11 @@ static int resolve(XrSession ses, const XrCompositionLayerProjection* pr, const 
         bool hist = g_prev.ok && g_prev.space == pr->space;
         LARGE_INTEGER w0, w1, wf; QueryPerformanceCounter(&w0);
         Rt D[World::kLags]; bool dok[World::kLags]; if (!g_cfg.world) g_world.reset();
-        bool plug = false; if (g_cfg.world) { g_world.frame(pr->views[0].pose, pr->views[1].pose, f->seq, D, dok); plug = true; }
+        bool plug = false; if (g_cfg.world) { g_world.outside = g_cfg.outside != 0; g_world.frame(pr->views[0].pose, pr->views[1].pose, f->seq, D, dok); plug = true; if (g_world.cut) hist = false; }
         int lag = g_world.lag; bool useW = plug && hist && dok[lag] && g_world.trusted, measure = plug && hist && (dok[0] || dok[1] || dok[2]) && World::moving(D[dok[lag] ? lag : dok[1] ? 1 : dok[0] ? 0 : 2]);
         if (useW) ++g_statWorld;
         float wR = g_world.radius < 5 ? 5 : g_world.radius > 80 ? 80 : g_world.radius;
-        CB cb[2]{}; float W[2][4][3][4]{}, gnd[3]{}; if (plug) g_world.ground(gnd);
+        CB cb[2]{}; float W[2][4][3][4]{}, gnd[3]{}, acf0[4]{}; if (plug) g_world.ground(gnd);
         for (int e = 0; e < 2; ++e) {
             const XrPosef &p = pr->views[e].pose, &q = hist ? g_prev.pose[e] : p; CB& c = cb[e];
             float A[3][3], B[3][3]; quatRows(p.orientation, A); quatRows(q.orientation, B);
@@ -374,6 +375,12 @@ static int resolve(XrSession ses, const XrCompositionLayerProjection* pr, const 
                 Rt H = rt(p), Q = inv(rt(q));
                 for (int k = 0; k < World::kLags; ++k) if (dok[k]) { Rt m = mul(Q, mul(D[k], H)); for (int i = 0; i < 3; ++i) { for (int j = 0; j < 3; ++j) W[e][k][i][j] = (float)m.R[i][j]; W[e][k][i][3] = (float)m.t[i]; } }
                 if (useW) memcpy(c.W, W[e][lag], sizeof c.W);
+                if (g_world.external && dok[lag]) {      // outside view: the aircraft moves too
+                    Rt m = mul(Q, mul(g_world.X[lag], H)), i = inv(H); for (int a = 0; a < 3; ++a) { for (int b = 0; b < 3; ++b) c.X[a][b] = (float)m.R[a][b]; c.X[a][3] = (float)m.t[a]; }
+                    float size = g_world.radius + 1; size = size < 4 ? 4 : size > 90 ? 90 : size; const double* o = g_world.mid[lag];
+                    float at[4] = {0, 0, 0, size}; for (int a = 0; a < 3; ++a) at[a] = (float)(i.t[a] + i.R[a][0] * o[0] + i.R[a][1] * o[1] + i.R[a][2] * o[2]);
+                    if (useW) memcpy(c.acf, at, sizeof at); if (e == 0) memcpy(acf0, at, sizeof at);
+                }
             }
             c.wprm[0] = useW ? 1.f : 0.f; c.wprm[1] = 1 / (1.5f * wR); c.wprm[2] = 1 / 1.3f;
             for (int i = 0; i < 3; ++i) c.gnd[i] = A[0][i] * gnd[0] + A[1][i] * gnd[1] + A[2][i] * gnd[2];    // headset -> eye axes
@@ -412,7 +419,7 @@ static int resolve(XrSession ses, const XrCompositionLayerProjection* pr, const 
             g_ctx->PSSetShader(g_psM, nullptr, 0); g_ctx->OMSetRenderTargets(1, &g_meas.rtv, nullptr);
             for (int k = 0; k < 4; ++k) {
                 if (k < World::kLags && !dok[k]) memcpy(W[0][k], W[0][3], sizeof W[0][3]);
-                CB m = cb[0]; memcpy(m.W, W[0][k], sizeof m.W); m.wprm[3] = 96.f * k; g_ctx->UpdateSubresource(g_cb, 0, nullptr, &m, 0, 0);
+                CB m = cb[0]; memcpy(m.W, W[0][k], sizeof m.W); memcpy(m.acf, acf0, sizeof acf0); m.wprm[3] = 96.f * k; g_ctx->UpdateSubresource(g_cb, 0, nullptr, &m, 0, 0);
                 D3D11_VIEWPORT v{96.f * k, 0, 96, 64, 0, 1}; g_ctx->RSSetViewports(1, &v); g_ctx->Draw(3, 0);
             }
             g_ctx->CopyResource(pb->tex, g_meas.tex); pb->busy = true; for (int k = 0; k < World::kLags; ++k) pb->have[k] = dok[k];
@@ -451,6 +458,12 @@ static XrResult XRAPI_CALL h_CreateSession(XrInstance i, const XrSessionCreateIn
     for (auto* b = (const XrBaseInStructure*)ci->next; b; b = b->next) if (b->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR) {
         gpuShutdown(); g_dev = ((const XrGraphicsBindingD3D11KHR*)b)->device; g_dev->AddRef(); g_dev->GetImmediateContext(&g_ctx);
     }
+    PFN_xrGetInstanceProperties ip = nullptr; PFN_xrGetSystemProperties sp = nullptr; XrInstanceProperties a{XR_TYPE_INSTANCE_PROPERTIES}; XrSystemProperties b{XR_TYPE_SYSTEM_PROPERTIES};
+    if (XR_SUCCEEDED(n_gipa(i, "xrGetInstanceProperties", (PFN_xrVoidFunction*)&ip)) && ip && XR_SUCCEEDED(ip(i, &a))) logf("HEADSET SOFTWARE: %s %u.%u.%u", a.runtimeName, (unsigned)XR_VERSION_MAJOR(a.runtimeVersion), (unsigned)XR_VERSION_MINOR(a.runtimeVersion), (unsigned)XR_VERSION_PATCH(a.runtimeVersion));
+    if (XR_SUCCEEDED(n_gipa(i, "xrGetSystemProperties", (PFN_xrVoidFunction*)&sp)) && sp && XR_SUCCEEDED(sp(i, ci->systemId, &b))) logf("HEADSET: %s", b.systemName);
+    IDXGIDevice* xd = nullptr; IDXGIAdapter* ad = nullptr; DXGI_ADAPTER_DESC de; LARGE_INTEGER dv{};
+    if (g_dev && SUCCEEDED(g_dev->QueryInterface(&xd)) && SUCCEEDED(xd->GetAdapter(&ad)) && SUCCEEDED(ad->GetDesc(&de))) { ad->CheckInterfaceSupport(__uuidof(IDXGIDevice), &dv); logf("GRAPHICS CARD: %ls, %llu MB, driver %u.%u.%u.%u", de.Description, (unsigned long long)de.DedicatedVideoMemory >> 20, HIWORD(dv.HighPart), LOWORD(dv.HighPart), HIWORD(dv.LowPart), LOWORD(dv.LowPart)); }
+    drop(ad); drop(xd);
     logf(g_dev ? "SESSION: D3D11" : "SESSION: not D3D11, TAA cannot run");
     QueryPerformanceCounter(&g_statT0);
     return r;
@@ -584,11 +597,17 @@ static void autoTest() {
     g_pCounting = false; g_pT0 = t; setActive(!g_active, "AUTO");
 }
 
+// In menus and loading screens X-Plane stops calling the plugin, so its counter stands still: the picture controls are off there, and fade in again afterwards.
+static void pullPicture(bool frame) {
+    TaaShare* h = g_world.sh; if (!h || !h->picOn) return; static LONG64 last = 0; static int still = 0; static float part = 0;
+    if (frame) { LONG64 n = h->count; if (n != last) { last = n; still = 0; } else if (still < 10) ++still; part = !n || still >= 10 ? 0.f : part < .95f ? part + .05f : 1.f; }
+    for (int i = 0; i < 5; ++i) g_cfg.pic[i] = h->pic[i] * part;
+}
 static void menuRequests() {
     TaaShare* h = g_world.sh; if (!h) return;
     if (LONG a = InterlockedExchange(&h->wantActive, 0)) if ((a == 2) != g_active) setActive(a == 2, "MENU");
-    if (LONG v = InterlockedExchange(&h->wantSharp, 0)) { g_cfg.sharp = (v - 1) / 1000.f; logf("MENU: sharpness %.3f", g_cfg.sharp); }
-    for (int i = 0; i < 5; ++i) if (LONG v = InterlockedExchange(&h->wantPic[i], 0)) g_cfg.pic[i] = (v - 101) / 100.f;
+    if (LONG v = InterlockedExchange(&h->wantSharp, 0)) { g_cfg.sharp = (v - 1) / 1000.f; }
+    pullPicture(true);
     h->active = g_active ? 2 : 1; h->noDepth = g_depSc == XR_NULL_HANDLE;
 }
 static void hotkeys() {
@@ -608,7 +627,8 @@ static void stats(bool force) {
         logf("STATS: %.1f fps, TAA on %.0f%% of frames, TAA GPU cost %.2f ms%s", g_statFrames / s, 100.0 * g_statTaa / g_statFrames, g_gpuN ? g_gpuMs / g_gpuN : 0.0, g_maskWas ? ", visible area only" : "");
         if (g_statTaa && g_world.count()) logf("   WORLD: aircraft movement used on %.0f%% of frames, timing %+d, mismatch %.4f (older %.4f, same %.4f, newer %.4f, ignoring movement %.4f, %d checks), seat fit %.4f rad %.3f m mode %d, CPU %.3f ms",
             100.0 * g_statWorld / g_statTaa, g_world.lag - 1, g_world.score[g_world.lag], g_world.score[0], g_world.score[1], g_world.score[2], g_world.score[3], g_world.measured, g_world.resRot, g_world.resPos, g_world.combo, g_worldMs / g_statTaa);
-        else if (g_statTaa) logf("   WORLD: no data from the motion plugin");
+        if (g_statTaa && g_world.external && g_world.bare >= 0 && g_world.rig[g_world.lag][g_world.bare].seen) { const Rig &r = g_world.rig[g_world.lag][g_world.bare], &o = g_world.rig[g_world.lag][1 - g_world.bare]; logf("   OUTSIDE: camera values %s head (%.5f, other way %.5f), camera guess %d, errors %.5f %.5f %.5f %.5f %.5f %.5f %.5f%s", g_world.bare ? "without" : "with", r.err[r.best], o.err[o.best], r.best, r.err[0], r.err[1], r.err[2], r.err[3], r.err[4], r.err[5], r.err[6], g_world.trusted ? "" : ", not used: doesn't match the picture"); }
+        if (g_statTaa && !g_world.count()) logf("   WORLD: no data from the motion plugin");
         for (int i = 1; i < 7; ++i) if (g_skipWhy[i]) logf("   skipped %llu: %s", (unsigned long long)g_skipWhy[i], kWhy[i]);
     }
     memset(g_skipWhy, 0, sizeof g_skipWhy); g_statFrames = g_statTaa = g_statWorld = 0; g_worldMs = 0; g_gpuMs = 0; g_gpuN = 0; g_statT0 = t;
@@ -648,7 +668,7 @@ static XrResult XRAPI_CALL h_EndFrame(XrSession s, const XrFrameEndInfo* ei) {
             if (!warned && g_depSc == XR_NULL_HANDLE) { warned = true; logf("WARNING: X-Plane sent no depth. Start it with the launcher so the depth setting is on."); }
         }
         for (auto& c : g_chains) flushHeld(c.first, c.second);
-        hotkeys(); menuRequests(); autoTest(); if (++g_endCount % 30 == 0) { int was = g_cfg.enabled; loadCfg(); if (g_cfg.enabled != was) g_active = g_cfg.enabled != 0; }
+        hotkeys(); menuRequests(); autoTest(); if (++g_endCount % 30 == 0) { int was = g_cfg.enabled; loadCfg(); pullPicture(false); if (g_cfg.enabled != was) g_active = g_cfg.enabled != 0; }
         stats(false);
     }
     return n_EndFrame(s, &e2);

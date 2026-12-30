@@ -1,4 +1,5 @@
 # Runs every headset-free scenario in parallel, each in its own folder.
+param([switch]$PluginOnly)      # only the plugin tests
 $root = Split-Path $PSScriptRoot -Parent
 $cases = @(
     @{ n = 'still';        a = 'still' },
@@ -24,8 +25,23 @@ $cases = @(
     @{ n = 'mask-fly';      a = 'fly'; mask = '1'; ini = 'mask=1' }, @{ n = 'mask-fly-ref'; a = 'fly'; mask = '2' },
     @{ n = 'mask-change';   a = 'move'; mask = '3'; ini = 'mask=1' },           # the area changes half way
     @{ n = 'picture';       a = 'still'; pic = '1'; ini = "jitter=0`nsharpness=0`nblend=1" },   # brightness and the other four against their formula
+    @{ n = 'out';           a = 'out' }, @{ n = 'out-1.4'; a = 'out'; ini = 'outside=0' },                 # outside view, camera follows the aircraft; the second one must be worse
+    @{ n = 'out-bad'; a = 'out-bad' },   # wrong camera values must be noticed: no worse than out-1.4
+    @{ n = 'out-far'; a = 'out-far' }, @{ n = 'out-nohead'; a = 'out-nohead' }, @{ n = 'out-fast'; a = 'out-fast' }, @{ n = 'out-fast-1.4'; a = 'out-fast'; ini = 'outside=0' },   # far from the map centre; camera values without the head; 20 m a frame and no speed reported
+    @{ n = 'out-tower';     a = 'out-tower' }, @{ n = 'out-tower-1.4'; a = 'out-tower'; ini = 'outside=0' },   # camera stands still
     @{ n = 'mask-off';      a = 'move'; mask = '1'; ini = 'mask=0' }              # negative control: must report errors, nothing is skipped
 )
+if ($PluginOnly) { $cases = @() }
+# At normal rights (the OpenXR loader ignores layers otherwise), with the real loader and a stand-in headset. Each run has its own folder, so they run side by side.
+$ld = 'C:\Program Files (x86)\Steam\steamapps\common\SteamVR\bin\win64\openxr_loader.dll'; $vj = 'C:\Program Files\VectorXR\vectorxr-layer\XR_APILAYER_DIENERTECH_VECTORXR.json'; $oj = "$root\test\order\XR_APILAYER_OFXRBridge.json"
+$runs = @('none'); if (Test-Path $vj) { $runs += 'real', "off `"$vj`"" } else { 'VectorXR is not installed: its runs are skipped' }; if (Test-Path $oj) { $runs += "ofxr `"$oj`"" } else { 'no OFXR manifest in test\order: its run is skipped' }
+foreach ($x in $runs) {
+    $w = "$root\test\plugin-$($x.Split(' ')[0])"; $h = "$w\XPTAA"; New-Item -ItemType Directory -Force "$h\64", "$h\taa", "$w\localdata" | Out-Null       # localdata: VectorXR's settings and logs for the test, not your own
+    Remove-Item "$w\out.txt" -ErrorAction SilentlyContinue; Copy-Item "$root\test\plugintest.exe", "$root\test\XPLM_64.dll" $w -Force; Copy-Item "$root\bin\XPTAA.xpl" "$h\64\win.xpl" -Force; Copy-Item "$root\bin\taa.dll" "$h\taa" -Force; Remove-Item "$h\taa\aircraft.ini" -ErrorAction SilentlyContinue
+    [regex]::Replace([IO.File]::ReadAllText("$root\bin\taa.ini"), "(?m)^sharpness = \S+", "sharpness = 0.385") -replace "(?m)^debug = \S+", "debug = 3" | Set-Content "$h\taa\taa.ini" -Encoding ascii   # known starting point
+    "@cd /d `"$w`"", "@set XR_RUNTIME_JSON=$root\test\order\runtime.json", "@set OFXR_BRIDGE_PROFILE_DIR=$root\test\order\profiles", "@set LOCALAPPDATA=$w\localdata", "@plugintest.exe `"$h`" `"$ld`" $x > out.txt 2>&1", "@echo finished >> out.txt" | Set-Content "$w\run.cmd" -Encoding ascii
+    explorer.exe "$w\run.cmd"
+}
 $jobs = foreach ($c in $cases) {
     $d = "$root\test\$($c.n)"; New-Item -ItemType Directory -Force $d | Out-Null
     Copy-Item "$root\bin\taa.dll", "$root\test\selftest.exe" $d -Force
@@ -34,21 +50,10 @@ $jobs = foreach ($c in $cases) {
     Start-Process "$d\selftest.exe" -ArgumentList $c.a -WorkingDirectory $d -NoNewWindow -PassThru -RedirectStandardOutput "$d\out.txt"
 }
 $env:MASK = $null; $env:PIC = $null; $env:NO_SAMPLE = $null; $env:DETAIL = $null; $env:MOVER = $null; $env:FAKE_VECTORXR = $null; $env:XPTAA_AUTOTEST = $null
-$jobs | Wait-Process -Timeout 120
+if ($jobs) { $jobs | Wait-Process -Timeout 120 }
 foreach ($c in $cases) { "{0,-15} {1}" -f $c.n, (Get-Content "$root\test\$($c.n)\out.txt" -Raw) }
-$h = "$root\test\XPTAA"; New-Item -ItemType Directory -Force "$h\64", "$h\taa" | Out-Null
-Copy-Item "$root\bin\XPTAA.xpl" "$h\64\win.xpl" -Force; [regex]::Replace([IO.File]::ReadAllText("$root\bin\taa.ini"), "(?m)^sharpness = \S+", "sharpness = 0.385") -replace "(?m)^debug = \S+", "debug = 3" | Set-Content "$root\test\start.ini" -Encoding ascii   # known starting point
-Copy-Item "$root\bin\taa.dll" "$h\taa" -Force; Copy-Item "$root\test\start.ini" "$h\taa\taa.ini" -Force
-# At normal rights (the OpenXR loader ignores layers otherwise), with the real loader and a stand-in headset.
-$out = "$root\test\plugintest.txt"; Remove-Item $out -ErrorAction SilentlyContinue
-$ld = 'C:\Program Files (x86)\Steam\steamapps\common\SteamVR\bin\win64\openxr_loader.dll'; $vj = 'C:\Program Files\VectorXR\vectorxr-layer\XR_APILAYER_DIENERTECH_VECTORXR.json'; $oj = "$root\test\order\XR_APILAYER_OFXRBridge.json"
-New-Item -ItemType Directory -Force "$root\test\localdata" | Out-Null       # VectorXR's settings and logs for the test, not your own
-$runs = @('none'); if (Test-Path $vj) { $runs += 'real', "off `"$vj`"" } else { 'VectorXR is not installed: its runs are skipped' }; if (Test-Path $oj) { $runs += "ofxr `"$oj`"" } else { 'no OFXR manifest in test\order: its run is skipped' }
-$cmd = @("@cd /d `"$root\test`"", "@set XR_RUNTIME_JSON=$root\test\order\runtime.json", "@set OFXR_BRIDGE_PROFILE_DIR=$root\test\order\profiles", "@set LOCALAPPDATA=$root\test\localdata")
-foreach ($x in $runs) { $cmd += "@copy /y `"$root\test\start.ini`" `"$h\taa\taa.ini`" >nul", "@echo ===== $($x.Split(' ')[0]) >> `"$out`"", "@plugintest.exe `"$h`" `"$ld`" $x >> `"$out`" 2>&1" }
-($cmd + "@echo finished >> `"$out`"") | Set-Content "$root\test\plugintest.cmd" -Encoding ascii
-explorer.exe "$root\test\plugintest.cmd"; $k = 0; while ($k -lt 40 -and -not ((Test-Path $out) -and (Select-String -Path $out -Pattern "^finished" -Quiet))) { Start-Sleep 1; $k++ }
-Get-Content $out; Get-Content "$h\taa\taa.log"
+foreach ($x in $runs) { $o = "$root\test\plugin-$($x.Split(' ')[0])\out.txt"; $k = 0; while ($k -lt 90 -and -not ((Test-Path $o) -and (Select-String -Path $o -Pattern "^finished" -Quiet))) { Start-Sleep 1; $k++ }; "===== plugin, $($x.Split(' ')[0])"; Get-Content $o }
+if ($PluginOnly) { return }
 # Full-size timing on its own, so the other cases don't distort it.
 $d = "$root\test\timing"; New-Item -ItemType Directory -Force $d | Out-Null
 Copy-Item "$root\bin\taa.dll", "$root\test\selftest.exe" $d -Force; Set-Content "$d\taa.ini" '' -Encoding ascii
