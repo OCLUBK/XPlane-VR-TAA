@@ -21,6 +21,8 @@ VR only: it changes what you see in the headset. The monitor picture stays exact
 
 ## New in 1.6
 
+Tweak your cockpit separately from the scenery outside, all from one view. Both sets of sliders sit next to each other in one floating panel, so you can easily balance the two in VR while you look at the result.
+
 ![The VR TAA 1.6 panel, with numbered explanations of every control](docs/panel-guide.png)
 
 - Separate settings for the cockpit and the scenery outside. Sharpness, brightness, contrast, shadows, highlights and vibrance each have a Cockpit and an Outside slider. For example, you can have crisp gauges and softer scenery, or a brighter cockpit without washing out the sky.
