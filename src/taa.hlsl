@@ -11,16 +11,19 @@ cbuffer CB : register(b0) {
     float4 W0, W1, W2;   // same as M, for the world outside a moving aircraft
     float4 wprm;         // 1 = use W, 1/far: beyond is world, 1/near: closer is aircraft, tile x (measuring)
     float4 gnd;          // dot(xyz, dir) = invZ of level ground below, w: 1 = look for scenery behind see-through parts
-    float4 jit;          // xy = where in the pixel this frame was sampled, pixels from the centre, z: 1 = keep fine detail (0 = as in 1.2)
+    float4 jit;          // xy = where in the pixel this frame was sampled, pixels from the centre, z: 1 = keep fine detail (0 = as in 1.2), w: sharpness outside (prm.z = cockpit)
     float4 pic;          // brightness, contrast, shadows, highlights: -1..1 or 0..1
-    float4 pic2;         // vibrance, 1 = any of the five is used, frame number for the dither
+    float4 pic2;         // vibrance, 1 = any of the five is used, frame number for the dither, 1 = show the cockpit/outside split in colours
     float4 X0, X1, X2;   // outside views: same as M, for the aircraft
     float4 acf;          // outside views: the aircraft's place, eye axes, and size in metres; size 0 = cockpit view
+    float4 picB;         // the picture outside: as pic
+    float4 picB2;        // its vibrance, 1 = it differs from the cockpit's, 2 = and Area below has the border
 };
 Texture2D<float4> Cur : register(t0);
 Texture2D<float>  Dep : register(t1);
 Texture2D<float4> Hist : register(t2);   // rgb = resolved colour (sqrt space), a = invZ
 Texture2D<float4> Mark : register(t3);   // debug colours: only for the picture shown, never in the history
+Texture2D<float> Area : register(t4);    // share of cockpit in each pixel, smoothed over time like the picture. Only while the two pictures differ.
 SamplerState Lin : register(s0);
 
 float4 VS(uint id : SV_VertexID) : SV_Position {
@@ -34,6 +37,9 @@ float4 VS_Mask(uint id : SV_VertexID) : SV_Position { return float4(Tri[id], 0, 
 
 float3 toY(float3 c) { return float3(dot(c, float3(.25, .5, .25)), .5 * c.r - .5 * c.b, -.25 * c.r + .5 * c.g - .25 * c.b); }
 float3 fromY(float3 y) { float t = y.x - y.z; return float3(t + y.y, y.x + y.z, t - y.y); }
+
+// 1 = cockpit, 0 = outside, by distance: all cockpit up to 2.5 m, all outside from 6 m.
+float inside(float iz) { return saturate((iz - 1. / 6) / (1. / 2.5 - 1. / 6)); }
 
 float invZAt(int2 q) {   // q: pixel relative to the eye rectangle
     q = clamp(q, 0, int2(rect.zw) - 1);
@@ -98,7 +104,12 @@ float4 PS_Measure(float4 sv : SV_Position) : SV_Target {
     return float4(dot(abs(m - o.rgb) / 9, float3(.25, .5, .25)), 1, 0, 0);
 }
 
-float4 PS_Resolve(float4 sv : SV_Position, out float4 mark : SV_Target1) : SV_Target0 {
+// Built twice: with AREA it also keeps the border between cockpit and outside, for separate pictures.
+float4 PS_Resolve(float4 sv : SV_Position, out float4 mark : SV_Target1
+#ifdef AREA
+    , out float area : SV_Target2
+#endif
+    ) : SV_Target0 {
     mark = 1;
     int2 q = int2(sv.xy) - int2(rect.xy), mx = int2(rect.zw) - 1;
     float3 c = 0, m1 = 0, m2 = 0; float near = 0;
@@ -109,6 +120,9 @@ float4 PS_Resolve(float4 sv : SV_Position, out float4 mark : SV_Target1) : SV_Ta
         near = max(near, invZAt(p));    // nearest surface, so edges move with the object in front
     }
     float own = invZAt(q);
+#ifdef AREA
+    area = inside(own);
+#endif
     if (prm.w > .5) return float4(fromY(c), own);
 
     float2 uv = (float2(q) + .5) / rect.zw;
@@ -188,34 +202,55 @@ float4 PS_Resolve(float4 sv : SV_Position, out float4 mark : SV_Target1) : SV_Ta
     // Resampling history softens it a little every frame, so lean on it less while the image moves.
     float a2 = lerp(prm.x, max(prm.x, misc.w), mv);
     if (fine) a2 = min(a2 * 1.4 * exp(-2.2 * dot(jit.xy, jit.xy)), 1);     // a frame sampled near the pixel centre says more about this pixel
+#ifdef AREA
+    float far = near; [unroll] for (int v = -1; v <= 1; ++v) [unroll] for (int w = -1; w <= 1; ++w) far = min(far, invZAt(q + int2(w, v)));
+    area = lerp(clamp(Area.SampleLevel(Lin, clamp(pos, rect.xy + .5, rect.xy + rect.zw - .5) * misc.xy, 0), inside(far), inside(near)), area, a2);      // never cockpit where none is near, so nothing trails
+#endif
     return float4(max(fromY(lerp(hc, c, a2)), 0), own);
 }
 
 // Picture controls. c is sqrt(linear), so 0.5 is about the middle of what the eye sees. Brightness is changed as a whole and the
 // colour scaled along, so hues stay put. Every curve only rises: no setting can turn light and dark around.
-float3 picture(float3 c, float2 at) {
+float3 picture(float3 c, float2 at, float4 pic, float vib) {
     float l0 = dot(c, float3(.25, .6, .15)), l = l0, b = pic.x;
     l = b >= 0 ? l * (1 + 1.5 * b) / (1 + 1.5 * b * l) : l / (1 - 1.5 * b * (1 - l));
     l += pic.y * (l * l * (3 - 2 * l) - l);
     float d = 1 - l; l += 2 * pic.z * l * d * d * d;
     l -= .3 * pic.w * l * l * l;
     c *= l / max(l0, 1e-4);
-    float mx = max(c.r, max(c.g, c.b)), sat = mx - min(c.r, min(c.g, c.b)), v = pic2.x;
+    float mx = max(c.r, max(c.g, c.b)), sat = mx - min(c.r, min(c.g, c.b)), v = vib;
     c = l + (c - l) * (v >= 0 ? 1 + v * (1 - saturate(sat)) : 1 + v * (1 - .5 * saturate(sat)));
     mx = max(c.r, max(c.g, c.b)); if (mx > 1) c = l + (c - l) * (1 - l) / max(mx - l, 1e-4);      // too bright for the display: paler, not another hue
     float n = frac(52.9829189 * frac(dot(at + 5.588238 * pic2.z, float2(.06711056, .00583715)))) - .5;       // hides steps in dark skies
     return saturate(c + n / 255);
 }
 
+
 float4 PS_Sharpen(float4 sv : SV_Position) : SV_Target {
     int2 lo = int2(rect.xy), hi = int2(rect.xy + rect.zw) - 1, p = int2(sv.xy);
-    float3 c = Hist.Load(int3(p, 0)).rgb;
-    float3 n = Hist.Load(int3(clamp(p + int2(0, -1), lo, hi), 0)).rgb, s = Hist.Load(int3(clamp(p + int2(0, 1), lo, hi), 0)).rgb;
-    float3 w = Hist.Load(int3(clamp(p + int2(-1, 0), lo, hi), 0)).rgb, e = Hist.Load(int3(clamp(p + int2(1, 0), lo, hi), 0)).rgb;
+    float4 c4 = Hist.Load(int3(p, 0)), n4 = Hist.Load(int3(clamp(p + int2(0, -1), lo, hi), 0)), s4 = Hist.Load(int3(clamp(p + int2(0, 1), lo, hi), 0));
+    float4 w4 = Hist.Load(int3(clamp(p + int2(-1, 0), lo, hi), 0)), e4 = Hist.Load(int3(clamp(p + int2(1, 0), lo, hi), 0));
+    float3 c = c4.rgb, n = n4.rgb, s = s4.rgb, w = w4.rgb, e = e4.rgb;
     float3 mn = min(c, min(min(n, s), min(w, e))), mxx = max(c, max(max(n, s), max(w, e)));
-    float3 k = -sqrt(saturate(min(mn, 1 - mxx) / max(mxx, 1e-3))) * .2 * prm.z;
+    float sharp = prm.z, t = 1;
+    float m = 1;
+    [branch] if (jit.w != prm.z || pic2.w > .5 || picB2.y > .5) {
+        // The depth of an edge moves by a pixel from frame to frame. So for sharpness cockpit means: everything within two pixels is. The change
+        // then falls inside the window frame, where there is little to sharpen, and not on its edge, where it would flicker.
+        float2 a = rect.xy + 1, b = rect.xy + rect.zw - 1, q = float2(p);      // the four corner blocks, 2 x 2 pixels each
+        float4 z[6] = {float4(n4.a, s4.a, w4.a, e4.a), float4(Hist.Load(int3(clamp(p + int2(0, -2), lo, hi), 0)).a, Hist.Load(int3(clamp(p + int2(0, 2), lo, hi), 0)).a,
+            Hist.Load(int3(clamp(p + int2(-2, 0), lo, hi), 0)).a, Hist.Load(int3(clamp(p + int2(2, 0), lo, hi), 0)).a),
+            Hist.GatherAlpha(Lin, clamp(q - 1, a, b) * misc.xy), Hist.GatherAlpha(Lin, clamp(q + 2, a, b) * misc.xy),
+            Hist.GatherAlpha(Lin, clamp(q + float2(2, -1), a, b) * misc.xy), Hist.GatherAlpha(Lin, clamp(q + float2(-1, 2), a, b) * misc.xy)};
+        // Colours: the share of cockpit in these 25 pixels, a soft step without an outline. Pixels the lenses never show don't count.
+        t = inside(c4.a); float sum = t, cnt = 1;
+        [unroll] for (int i = 0; i < 6; ++i) { float4 g = saturate((z[i] - 1. / 6) / (1. / 2.5 - 1. / 6)), u = z[i] < NEVER / 2; t = min(t, min(min(g.x, g.y), min(g.z, g.w))); sum += dot(g, u); cnt += dot(u, 1); }
+        m = picB2.y > 1.5 ? Area.Load(int3(p, 0)) : sum / cnt; sharp = lerp(jit.w, prm.z, t);
+    }
+    float3 k = -sqrt(saturate(min(mn, 1 - mxx) / max(mxx, 1e-3))) * .2 * sharp;
     float3 o = clamp((c + (n + s + w + e) * k) / (1 + 4 * k), mn, mxx);
-    if (pic2.y > .5) o = picture(o, sv.xy);
+    if (pic2.y > .5) { float3 i = o; o = picture(i, sv.xy, pic, pic2.x); [branch] if (picB2.y > .5) o = lerp(picture(i, sv.xy, picB, picB2.x), o, m); }
+    if (pic2.w > .5) o *= lerp(float3(.45, .7, 1), float3(1, .7, .35), picB2.y > .5 ? m : t);      // debug 5
     if (misc.z > 1.5) { float3 k3 = Mark.Load(int3(p, 0)).rgb; o = misc.z > 2.5 ? o * k3 : all(k3 == float3(1, 0, 0)) ? k3 : o; }
     return float4(o * o, 1);
 }

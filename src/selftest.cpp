@@ -85,7 +85,8 @@ static float shade(const XrPosef& p, float tx, float ty, float* invz) {
 static uint8_t srgb(float l) { return (uint8_t)(255 * (l <= .0031308f ? 12.92f * l : 1.055f * powf(l, 1 / 2.4f) - .055f) + .5f); }
 static void tb(const XrFovf& f, float* l, float* t, float* w, float* h) { *l = tanf(f.angleLeft); *t = tanf(f.angleUp); *w = tanf(f.angleRight) - *l; *h = tanf(f.angleDown) - *t; }
 
-static const bool picTest = getenv("PIC") != nullptr; std::vector<uint8_t> rgbNow; static std::vector<uint8_t>& rgb = rgbNow;
+static const bool picTest = getenv("PIC") != nullptr, picTwo = picTest && atoi(getenv("PIC")) == 2;      // 2: outside gets half the values of the cockpit; only the menu behaviour is checked
+ std::vector<uint8_t> rgbNow; static std::vector<uint8_t>& rgb = rgbNow;
 static float curve(float l, const float* p) { float b = p[0]; l = b >= 0 ? l * (1 + 1.5f * b) / (1 + 1.5f * b * l) : l / (1 - 1.5f * b * (1 - l)); l += p[1] * (l * l * (3 - 2 * l) - l); float d = 1 - l; l += 2 * p[2] * l * d * d * d; return l - .3f * p[3] * l * l * l; }
 static void picOf(const uint8_t* in, const float* p, float* out) {
     float c[3], l0, l; for (int i = 0; i < 3; ++i) { float s = in[i] / 255.f; c[i] = sqrtf(s <= .04045f ? s / 12.92f : powf((s + .055f) / 1.055f, 2.4f)); } l0 = .25f * c[0] + .6f * c[1] + .15f * c[2]; l = curve(l0, p); for (float& x : c) x *= l / (l0 > 1e-4f ? l0 : 1e-4f);
@@ -97,11 +98,11 @@ static double picDiff(const std::vector<uint8_t>& base, const int* s) { float p[
 static int picMain(int f) {      // returns errors; called after each frame
     static const int set[9][5] = {{0, 0, 0, 0, 0}, {60, 0, 0, 0, 0}, {-60, 0, 0, 0, 0}, {0, 70, 0, 0, 0}, {0, -70, 0, 0, 0}, {0, 0, 80, 0, 0}, {0, 0, 0, 80, 0}, {0, 0, 0, 0, 90}, {40, 30, 60, 50, -50}}; static std::vector<uint8_t> base; static TaaShare* sh = taaOpenShare(); int e = 0;
     if (f == 40) base = rgb; if (f < 40) return 0; int k = (f - 40) / 5, w = (f - 40) % 5;
-    if (f == 100 || f == 112 || f == 114 || f == 145) { bool menu = f == 112 || f == 114, half = f == 114; double d = picDiff(base, set[1]); bool ok = menu ? rgb == base : d < 1; if (half) ok = rgb == base; printf("  %s: %s (%.2f)\n", f == 100 ? "plugin silent for 6 frames, a hitch: picture stays" : f == 145 ? "back in the cockpit: picture is back" : "menu, plugin silent: X-Plane's own colours", ok ? "ok" : "FAILED", d); return !ok; }
+    if (f == 100 || f == 112 || f == 114 || f == 145) { bool menu = f == 112 || f == 114, half = f == 114; double d = picDiff(base, set[1]); bool ok = menu ? rgb == base : picTwo ? rgb != base && d > 1 : d < 1; if (half) ok = rgb == base; printf("  %s: %s (%.2f)\n", f == 100 ? "plugin silent for 6 frames, a hitch: picture stays" : f == 145 ? "back in the cockpit: picture is back" : "menu, plugin silent: X-Plane's own colours", ok ? "ok" : "FAILED", d); return !ok; }
     if (f == 125) { double d = picDiff(base, set[1]); bool ok = d > 1 && rgb != base; printf("  fading in: %s\n", ok ? "ok" : "FAILED"); return !ok; }
     if (k > 9) return 0;
     if (w == 4 && f > 40) { const int* s = set[k % 9]; float p[5]; for (int i = 0; i < 5; ++i) p[i] = s[i] / 100.f; double sum = 0, worst = 0; for (size_t o = 0; o < rgb.size(); o += 3) { float q[3]; if (k % 9) picOf(&base[o], p, q); else for (int i = 0; i < 3; ++i) q[i] = base[o + i]; for (int i = 0; i < 3; ++i) { double d = fabs(rgb[o + i] - q[i]); sum += d; if (d > worst) worst = d; } }
-        printf("  %4d %4d %4d %4d %4d: difference from the formula, average %.2f, worst %.1f of 255\n", s[0], s[1], s[2], s[3], s[4], sum / rgb.size(), worst); if (sum / rgb.size() > 1 || worst > (k % 9 ? 6 : 0)) ++e; for (int i = 0; i < 5; ++i) { sh->pic[i] = set[(k + 1) % 9][i] / 100.f; sh->picOn = 1; } }
+        printf("  %4d %4d %4d %4d %4d: difference from the formula, average %.2f, worst %.1f of 255\n", s[0], s[1], s[2], s[3], s[4], sum / rgb.size(), worst); if (sum / rgb.size() > 1 || worst > (k % 9 ? 6 : 0)) e += !picTwo; for (int i = 0; i < 5; ++i) { sh->pic[i] = set[(k + 1) % 9][i] / 100.f; sh->picOut[i] = sh->pic[i] * (picTwo ? .5f : 1); sh->picOn = 1; } }
     return e;
 }
 static int picCurves() { int e = 0, n = 0; for (int a = -2; a <= 2; ++a) for (int b = -2; b <= 2; ++b) for (int c = 0; c <= 2; ++c) for (int d = 0; d <= 2; ++d) { float p[4] = {a / 2.f, b / 2.f, c / 2.f, d / 2.f}, last = -1e-6f; ++n; for (int i = 0; i <= 1000; ++i) { float v = curve(i / 1000.f, p); if (v < last - 1e-6f || v < -1e-6f || v > 1.00001f) { ++e; break; } last = v; } } printf("  %d combinations of settings: %d that go outside black..white or turn light and dark around\n", n, e); return e; }
@@ -140,7 +141,7 @@ int main(int argc, char** argv) {
         if (kMask) { if (kMask == 3 && f == 60) { mr = .9f; changed = true; } static PFN_xrPollEvent pe = nullptr; if (!pe) rq.getInstanceProcAddr(inst, "xrPollEvent", (PFN_xrVoidFunction*)&pe); XrEventDataBuffer eb{XR_TYPE_EVENT_DATA_BUFFER}; pe(inst, &eb); }
         T = f * .033f; float t = f * .033f, yaw = move ? .06f * sinf(t * 1.7f) : 0;
         for (int e = 0; e < 2; ++e) { pose[e].orientation = {0, sinf(yaw / 2), 0, cosf(yaw / 2)}; pose[e].position = {(e ? .03f : -.03f) + (move ? .05f * sinf(t * 2.1f) : 0), move ? .03f * sinf(t * 1.3f) : 0, move ? .02f * sinf(t) : 0}; }
-        if (strstr(argv[1], "menu")) { static TaaShare* ms = taaOpenShare(); if (f == 5) ms->wantActive = 1; if (f == 9) { if (ms->active != 1) ++bad; ms->wantActive = 2; ms->wantSharp = 1; } if (f == 30 && (ms->active != 2 || ms->frames < 15 || ms->noDepth)) ++bad; }
+        if (strstr(argv[1], "menu")) { static TaaShare* ms = taaOpenShare(); if (f == 5) ms->wantActive = 1; if (f == 9) { if (ms->active != 1) ++bad; ms->wantActive = 2; ms->wantSharp = ms->wantSharpOut = 1; } if (f == 30 && (ms->active != 2 || ms->frames < 15 || ms->noDepth)) ++bad; }
         TaaSample smp{}; if (picTest && (f < 95 || f >= 115)) { static TaaShare* ps = taaOpenShare(); ps->picOn = 1; InterlockedIncrement64(&ps->count); }     // 95 to 114: a menu
         if (outv) {
             auto axAt = [&](int g) { double a = 0; for (int k = 0; k <= g; ++k) a += (strstr(argv[1], "fast") ? 600 : 6) * .033 * (1 + (strstr(argv[1], "fast") ? .1 : 1) * .4 * sin(k * 1.9)); return a; };
@@ -180,6 +181,12 @@ int main(int argc, char** argv) {
         XrFrameEndInfo ee{XR_TYPE_FRAME_END_INFO}; ee.displayTime = fs.predictedDisplayTime; ee.layerCount = 1; ee.layers = ls;
         grab = !big && f >= 40; ef(s, &ee); if (big) { ctx->Flush(); Sleep(4); }
         if (!grab) continue;
+        if (getenv("EDGE")) {      // still scene: how much each pixel near an edge between cockpit and outside changes from frame to frame
+            static std::vector<uint8_t> near_, was; static double sum = 0; static long cn = 0; static int worst = 0; std::vector<float> z(W * 2 * H); for (size_t o = 0; o < z.size(); ++o) z[o] = 1 / nearZ + dz[o] * (1 / farZ - 1 / nearZ);
+            if (near_.empty()) { near_.assign(z.size(), 0); for (int e = 0; e < 2; ++e) for (int y = 4; y < H - 4; ++y) for (int x = 4; x < W - 4; ++x) { int o = y * W * 2 + e * W + x; for (int j = -4; j <= 4; ++j) for (int i = -4; i <= 4; ++i) { float q = z[o + j * W * 2 + i]; if (q > 2 * z[o] || z[o] > 2 * q) near_[o] = 1; } } }
+            else for (size_t o = 0; o < z.size(); ++o) if (near_[o]) { int v = abs(got[o] - was[o]); sum += v; ++cn; if (v > worst) worst = v; } was = got;
+            if (f == frames - 1) { printf("edges: change %.3f per frame, worst %d, %ld samples\n", sum / cn, worst, cn); FILE* o; fopen_s(&o, "got.raw", "wb"); fwrite(got.data(), 1, got.size(), o); fclose(o); fopen_s(&o, "z.raw", "wb"); fwrite(z.data(), 4, z.size(), o); fclose(o); }
+        }
         if (picTest) { bad += picMain(f); if (f == frames - 1) { bad += picCurves(); printf("picture controls: %d errors\n", bad); ds(s); xi(inst); return bad ? 1 : 0; } continue; }
         // Raw comparison image: same pose, one unshifted sample per pixel (what TAA-off looks like).
         raw.resize(W * 2 * H); bool ref = f % 4 < 2; static std::vector<float> pe; if (pe.empty()) pe.assign(W * 2 * H, 0); static double se[4], sf[2]; static int sn[4], fn[2];

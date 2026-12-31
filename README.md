@@ -4,7 +4,7 @@ Temporal anti-aliasing inside the headset.
 
 ![Illustration: jagged edges without TAA, smooth edges with VR TAA](docs/cover.png)
 
-**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.5.1.zip`). The green Code button gives you the source code, not the plugin.
+**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.6.zip`). The green Code button gives you the source code, not the plugin.
 
 ## What it does
 
@@ -14,10 +14,22 @@ It works in the cockpit and in flight. The plugin tracks both your head and the 
 
 VR only: it changes what you see in the headset. The monitor picture stays exactly as X-Plane draws it when you fly without VR, and none of X-Plane's own settings are changed.
 
-- On/off, sharpness and picture controls in a floating panel that stays open in VR, with separate picture settings for day and night, ready-made pictures, and pictures for single aircraft
+- On/off, sharpness and picture controls in a floating panel that stays open in VR, with separate settings for the cockpit and the scenery outside, separate picture settings for day and night, ready-made pictures, and pictures for single aircraft
 - Changes apply instantly and are saved
 - Commands you can assign to a button or key
 - Optional: works with VectorXR and OFXR Bridge frame generation. If one of them is switched on when X-Plane starts, TAA runs first and the generated frames are made from the cleaned-up image. Neither is required, and there is nothing to set up.
+
+## New in 1.6
+
+![The VR TAA 1.6 panel, with numbered explanations of every control](docs/panel-guide.png)
+
+- Separate settings for the cockpit and the scenery outside. Sharpness, brightness, contrast, shadows, highlights and vibrance each have a Cockpit and an Outside slider. For example, you can have crisp gauges and softer scenery, or a brighter cockpit without washing out the sky.
+- New panel with both sides next to each other, each with its own ready-made pictures, and wider sliders that are easier to grab in VR.
+- "Linked" button. While it's on, both sides move together, like in 1.5.1. Press it to set them separately. If you press it again, Outside takes over the Cockpit values.
+- Separate settings also work with Day, Night and Auto, and with "This aircraft".
+- The plugin tells the two apart by distance: up to 2.5 m from you is cockpit, from 6 m is outside, and in between it blends. So a wing or a long nose can count as outside. If the two sides are set very differently, you may see the blend on parts of the aircraft.
+- With the two sides linked, the picture and the cost are the same as in 1.5.1. Different sharpness costs about 0.1 to 0.15 ms of GPU time in my tests. Different pictures cost about 0.4 ms and about 50 MB of video memory.
+- "Reset both pictures" sets the picture sliders on both sides back to 0. Sharpness stays as it is.
 
 ## New in 1.5.1
 
@@ -75,7 +87,7 @@ I fly in VR, and I wanted proper temporal anti-aliasing in the headset. I tried 
 
 ## What it costs
 
-In my tests at 4152 x 3334 per eye on an RTX 4090, it takes about 1.4 to 2.6 ms of GPU time per frame and about 420 MB of video memory. Slower cards will take longer.
+In my tests at 4152 x 3334 per eye on an RTX 4090, it takes about 1.4 to 3 ms of GPU time per frame and about 420 MB of video memory. Slower cards will take longer.
 
 ## Requirements
 
@@ -111,7 +123,7 @@ To uninstall, delete the folder and change the two settings back.
 
 ## Tested on
 
-**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. Versions 1.3 to 1.5.1 have been tested in the default Cessna 172, 1.5 in the default Cirrus SF50 as well, and 1.2 in the EC135. Earlier test versions of 1.5 also flew in the Thranda F33 Bonanza and the vFlyteAir Cessna 150. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
+**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. Versions 1.3 to 1.6 have been tested in the default Cessna 172, 1.5 in the default Cirrus SF50 as well, and 1.2 in the EC135. Earlier test versions of 1.5 also flew in the Thranda F33 Bonanza and the vFlyteAir Cessna 150, and test versions of 1.6 in the Thranda F33 Bonanza and the LevelUp 737-700. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
 
 **Reported working by users:**
 
@@ -123,7 +135,7 @@ To uninstall, delete the folder and change the two settings back.
 
 **Being looked into:** one user with an HP Reverb G2 (Oasis driver, SteamVR) and an RX 7900 XTX saw blurry scenery when moving their head in the EC135 helicopter. They tried a test version of 1.2 and found it much better. The rotor disc explains part of the blur, but the full cause isn't confirmed.
 
-I have no reports yet of AMD cards working fully well, and quad-view/foveated rendering is untested. This is still an early release, so reports are welcome, good or bad.
+I have no reports yet of AMD cards working fully well, and quad-view rendering is untested. X-Plane's own eye-tracked foveated rendering gave me a grey, smoky look away from where I was looking, with TAA on or off, so I leave it off. This is still an early release, so reports are welcome, good or bad.
 
 ## Feedback
 

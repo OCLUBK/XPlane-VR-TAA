@@ -32,6 +32,7 @@
 #include "vs.h"
 #include "vs_mask.h"
 #include "ps_resolve.h"
+#include "ps_resolvea.h"
 #include "ps_sharpen.h"
 #include "ps_measure.h"
 #include "world.h"
@@ -51,7 +52,7 @@ static void logf(const char* fmt, ...) {
 template <class T> static void drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
 // ---------------------------------------------------------------- settings
-struct Cfg { int enabled = 1; float blend = .07f, moving = .18f, clip = 1.1f, sharp = .35f, jitter = 1.f; int debug = 0, world = 1, glass = 1, detail = 1, mask = 1, outside = 1; float pic[5]{}; };
+struct Cfg { int enabled = 1; float blend = .07f, moving = .18f, clip = 1.1f, sharp = .35f, sharpOut = -1, jitter = 1.f; int debug = 0, world = 1, glass = 1, detail = 1, mask = 1, outside = 1; float pic[5]{}, picOut[5] = {9, 9, 9, 9, 9}; };      // 9 = not given: same as the cockpit
 static const char* const kPic[5] = {"brightness", "contrast", "shadows", "highlights", "vibrance"};       // -100..100, shadows and highlights 0..100
 static Cfg g_cfg;
 static FILETIME g_cfgTime{};
@@ -68,6 +69,7 @@ static void loadCfg() {
         else if (!strcmp(k, "blend_moving")) c.moving = cl(v, .02f, 1);
         else if (!strcmp(k, "clip")) c.clip = cl(v, .5f, 4);
         else if (!strcmp(k, "sharpness")) c.sharp = cl(v, 0, 1);
+        else if (!strcmp(k, "sharpness_outside")) c.sharpOut = cl(v, 0, 1);
         else if (!strcmp(k, "detail")) c.detail = v != 0;
         else if (!strcmp(k, "jitter")) c.jitter = cl(v, 0, 1);
         else if (!strcmp(k, "world")) c.world = v != 0;
@@ -75,10 +77,10 @@ static void loadCfg() {
         else if (!strcmp(k, "outside")) c.outside = v != 0;
         else if (!strcmp(k, "mask")) c.mask = v != 0;
         else if (!strcmp(k, "debug")) c.debug = (int)v;
-        else for (int i = 0; i < 5; ++i) if (!strcmp(k, kPic[i])) c.pic[i] = cl(v, i == 2 || i == 3 ? 0.f : -100.f, 100) / 100;
+        else for (int i = 0; i < 5; ++i) { if (!strcmp(k, kPic[i])) c.pic[i] = cl(v, i == 2 || i == 3 ? 0.f : -100.f, 100) / 100; else if (!strncmp(k, "outside_", 8) && !strcmp(k + 8, kPic[i])) c.picOut[i] = cl(v, i == 2 || i == 3 ? 0.f : -100.f, 100) / 100; }
     }
-    fclose(f); g_cfg = c;
-    logf("SETTINGS: enabled=%d blend=%.2f/%.2f clip=%.2f sharpness=%.2f jitter=%.2f debug=%d world=%d glass=%d detail=%d mask=%d outside=%d picture=%.0f/%.0f/%.0f/%.0f/%.0f", c.enabled, c.blend, c.moving, c.clip, c.sharp, c.jitter, c.debug, c.world, c.glass, c.detail, c.mask, c.outside, c.pic[0] * 100, c.pic[1] * 100, c.pic[2] * 100, c.pic[3] * 100, c.pic[4] * 100);
+    fclose(f); if (c.sharpOut < 0) c.sharpOut = c.sharp; for (int i = 0; i < 5; ++i) if (c.picOut[i] > 1) c.picOut[i] = c.pic[i]; g_cfg = c;       // an older settings file: the same everywhere
+    logf("SETTINGS: enabled=%d blend=%.2f/%.2f clip=%.2f sharpness=%.2f outside=%.2f jitter=%.2f debug=%d world=%d glass=%d detail=%d mask=%d views=%d picture=%.0f/%.0f/%.0f/%.0f/%.0f outside_picture=%.0f/%.0f/%.0f/%.0f/%.0f", c.enabled, c.blend, c.moving, c.clip, c.sharp, c.sharpOut, c.jitter, c.debug, c.world, c.glass, c.detail, c.mask, c.outside, c.pic[0] * 100, c.pic[1] * 100, c.pic[2] * 100, c.pic[3] * 100, c.pic[4] * 100, c.picOut[0] * 100, c.picOut[1] * 100, c.picOut[2] * 100, c.picOut[3] * 100, c.picOut[4] * 100);
 }
 
 // ---------------------------------------------------------------- dispatch
@@ -112,6 +114,7 @@ struct Target { ID3D11Texture2D* tex; ID3D11ShaderResourceView* srv; ID3D11Rende
 static Target g_hist[2]; static UINT g_hw, g_hh; static int g_cur;
 static Target g_colCopy, g_depCopy;      // only used if the runtime's images can't be sampled
 static ID3D11PixelShader* g_psM; static Target g_meas, g_mark;      // g_mark: debug colours, made when first needed
+static ID3D11PixelShader* g_psRA; static Target g_border[2]; static int g_borderIdle = 0; static bool g_borderBad = false;      // border between cockpit and outside: only while their pictures differ
 struct Probe { ID3D11Texture2D* tex = nullptr; bool busy = false; bool have[World::kLags]{}; }; static Probe g_probe[4];
 static World g_world; static double g_worldMs = 0;
 static uint64_t g_statWorld = 0;
@@ -175,12 +178,12 @@ static void gpuShutdown() {
     dropMask(); drop(g_vsM); g_maskWas = false; g_maskTries = g_maskWait = 0; g_maskAsk = 1;
     for (auto& h : g_hist) dropTarget(h); dropTarget(g_colCopy); dropTarget(g_depCopy); g_hw = g_hh = 0;
     for (auto& t : g_tm) { drop(t.dj); drop(t.a); drop(t.b); t.busy = false; }
-    for (auto& p : g_probe) { drop(p.tex); p.busy = false; } dropTarget(g_meas); dropTarget(g_mark); drop(g_psM); g_world.restart();
+    for (auto& p : g_probe) { drop(p.tex); p.busy = false; } dropTarget(g_meas); dropTarget(g_mark); drop(g_psRA); for (auto& t : g_border) dropTarget(t); g_borderBad = false; drop(g_psM); g_world.restart();
     drop(g_vs); drop(g_psR); drop(g_psS); drop(g_cb); drop(g_smp); drop(g_rs); drop(g_state); drop(g_mt);
     drop(g_ctx1); drop(g_dev1); drop(g_ctx); drop(g_dev); g_gpuOk = g_failed = false; g_prev.ok = false;
 }
-struct CB { float M[3][4], cur[4], prev[4], rect[4], dep[4], depK[4], prm[4], misc[4], W[3][4], wprm[4], gnd[4], jit[4], pic[4], pic2[4], X[3][4], acf[4]; };
-static_assert(sizeof(CB) == 352, "constant buffer layout");
+struct CB { float M[3][4], cur[4], prev[4], rect[4], dep[4], depK[4], prm[4], misc[4], W[3][4], wprm[4], gnd[4], jit[4], pic[4], pic2[4], X[3][4], acf[4], picB[4], picB2[4]; };
+static_assert(sizeof(CB) == 384, "constant buffer layout");
 static bool gpuInit() {
     if (g_gpuOk) return true; if (g_failed || !g_dev) return false;
     g_failed = true;
@@ -194,6 +197,7 @@ static bool gpuInit() {
     if (SUCCEEDED(h)) h = g_dev->CreateVertexShader(g_VS, sizeof g_VS, nullptr, &g_vs);
     if (SUCCEEDED(h)) h = g_dev->CreateVertexShader(g_VS_Mask, sizeof g_VS_Mask, nullptr, &g_vsM);
     if (SUCCEEDED(h)) h = g_dev->CreatePixelShader(g_PS_Resolve, sizeof g_PS_Resolve, nullptr, &g_psR);
+    if (SUCCEEDED(h)) h = g_dev->CreatePixelShader(g_PS_ResolveA, sizeof g_PS_ResolveA, nullptr, &g_psRA);
     if (SUCCEEDED(h)) h = g_dev->CreatePixelShader(g_PS_Sharpen, sizeof g_PS_Sharpen, nullptr, &g_psS);
     if (SUCCEEDED(h)) h = g_dev->CreatePixelShader(g_PS_Measure, sizeof g_PS_Measure, nullptr, &g_psM);
     if (SUCCEEDED(h) && !makeTarget(g_meas, 96 * 4, 64, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, true)) h = E_FAIL;
@@ -341,7 +345,7 @@ static int resolve(XrSession ses, const XrCompositionLayerProjection* pr, const 
         ID3D11ShaderResourceView* dv = sampleView(D, D.held, g_depCopy, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS, "depth");
         if (!cv || !dv) { why = 6; break; }
         if (g_hw != C.ci.width || g_hh != C.ci.height) {
-            g_hw = C.ci.width; g_hh = C.ci.height; g_prev.ok = false; g_maskWas = false; dropTarget(g_mark);
+            g_hw = C.ci.width; g_hh = C.ci.height; g_prev.ok = false; g_maskWas = false; dropTarget(g_mark); for (auto& t : g_border) dropTarget(t); g_borderBad = false;
             if (!makeTarget(g_hist[0], g_hw, g_hh, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, true) ||
                 !makeTarget(g_hist[1], g_hw, g_hh, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, true)) { logf("GPU: history allocation failed"); g_hw = 0; why = 6; break; }
             logf("GPU: history %ux%u, %.0f MB", g_hw, g_hh, 2.0 * g_hw * g_hh * 8 / 1048576);
@@ -385,7 +389,7 @@ static int resolve(XrSession ses, const XrCompositionLayerProjection* pr, const 
             c.wprm[0] = useW ? 1.f : 0.f; c.wprm[1] = 1 / (1.5f * wR); c.wprm[2] = 1 / 1.3f;
             for (int i = 0; i < 3; ++i) c.gnd[i] = A[0][i] * gnd[0] + A[1][i] * gnd[1] + A[2][i] * gnd[2];    // headset -> eye axes
             c.gnd[3] = g_cfg.glass && hist ? 1.f : 0.f; c.jit[0] = f->ox; c.jit[1] = -f->oy; c.jit[2] = (float)g_cfg.detail;
-            for (int i = 0; i < 4; ++i) c.pic[i] = g_cfg.pic[i]; c.pic2[0] = g_cfg.pic[4]; for (float x : g_cfg.pic) if (x != 0) c.pic2[1] = 1; c.pic2[2] = (float)(f->idx % 64);
+            for (int i = 0; i < 4; ++i) c.pic[i] = g_cfg.pic[i]; c.pic2[0] = g_cfg.pic[4]; for (int i = 0; i < 5; ++i) { float x = g_cfg.pic[i], y = g_cfg.picOut[i] > 1 ? x : g_cfg.picOut[i]; if (x != 0 || y != 0) c.pic2[1] = 1; if (x != y) c.picB2[1] = 1; (i < 4 ? c.picB[i] : c.picB2[0]) = y; } c.pic2[2] = (float)(f->idx % 64);
             tanBox(f->orig[e], c.cur); tanBox(hist ? g_prev.fov[e] : f->orig[e], c.prev);
             const XrRect2Di &r = pr->views[e].subImage.imageRect, &d = di[e]->subImage.imageRect;
             c.rect[0] = (float)r.offset.x; c.rect[1] = (float)r.offset.y; c.rect[2] = (float)r.extent.width; c.rect[3] = (float)r.extent.height;
@@ -393,18 +397,28 @@ static int resolve(XrSession ses, const XrCompositionLayerProjection* pr, const 
             // 1/z is linear in depth: nearZ at minDepth, farZ at maxDepth (X-Plane swaps them: reversed Z).
             float in = isinf(di[e]->nearZ) ? 0 : 1 / di[e]->nearZ, fr = isinf(di[e]->farZ) ? 0 : 1 / di[e]->farZ, sp = di[e]->maxDepth - di[e]->minDepth;
             c.depK[1] = (fr - in) / (sp ? sp : 1); c.depK[0] = in - di[e]->minDepth * c.depK[1];
-            c.prm[0] = g_cfg.blend; c.prm[1] = g_cfg.clip; c.prm[2] = g_cfg.sharp; c.prm[3] = hist ? 0.f : 1.f;
+            c.prm[0] = g_cfg.blend; c.prm[1] = g_cfg.clip; c.prm[2] = g_cfg.sharp; c.jit[3] = g_cfg.sharpOut < 0 ? g_cfg.sharp : g_cfg.sharpOut; c.pic2[3] = g_cfg.debug == 5; c.prm[3] = hist ? 0.f : 1.f;
             c.misc[0] = 1.f / g_hw; c.misc[1] = 1.f / g_hh; c.misc[2] = g_cfg.debug > 3 ? 0.f : (float)g_cfg.debug; c.misc[3] = g_cfg.moving * (g_cfg.detail ? 1.4f : 1.f);
         }
         QueryPerformanceCounter(&w1); QueryPerformanceFrequency(&wf); g_worldMs += 1000. * (w1.QuadPart - w0.QuadPart) / wf.QuadPart;
-        ID3D11ShaderResourceView* none[4]{};
+        ID3D11ShaderResourceView* none[5]{};
         bool mark = (g_cfg.debug == 2 || g_cfg.debug == 3) && (g_mark.tex || makeTarget(g_mark, g_hw, g_hh, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, true));
         if (!mark) { if (g_cfg.debug < 2) dropTarget(g_mark); else for (auto& c : cb) c.misc[2] = 0; }
+        bool border = cb[0].picB2[1] > 0;
+        if (!border) { if (g_border[0].tex && ++g_borderIdle > 1000) for (auto& t : g_border) dropTarget(t); }
+        else {
+            g_borderIdle = 0;
+            if (!g_border[0].tex && !g_borderBad) {
+                const float zero[4]{}; for (auto& t : g_border) if (!g_borderBad) { if (makeTarget(t, g_hw, g_hh, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM, true)) g_ctx->ClearRenderTargetView(t.rtv, zero); else g_borderBad = true; }
+                if (g_borderBad) { for (auto& t : g_border) dropTarget(t); logf("GPU: no memory for the cockpit border, using the simple one"); } else logf("GPU: separate pictures, border %.0f MB", 2.0 * g_hw * g_hh / 1048576);
+            }
+            border = g_border[0].tex != nullptr; if (border) for (auto& c : cb) c.picB2[1] = 2;
+        }
         g_ctx->ClearState();
         g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         g_ctx->VSSetShader(g_vs, nullptr, 0); g_ctx->RSSetState(g_rs); g_ctx->PSSetSamplers(0, 1, &g_smp); g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
-        auto pass = [&](ID3D11PixelShader* ps, ID3D11RenderTargetView* rt, ID3D11RenderTargetView* rt2 = nullptr) {
-            g_ctx->PSSetShader(ps, nullptr, 0); ID3D11RenderTargetView* both[2] = {rt, rt2}; g_ctx->OMSetRenderTargets(rt2 ? 2 : 1, both, nullptr);
+        auto pass = [&](ID3D11PixelShader* ps, ID3D11RenderTargetView* rt, ID3D11RenderTargetView* rt2 = nullptr, ID3D11RenderTargetView* rt3 = nullptr) {
+            g_ctx->PSSetShader(ps, nullptr, 0); ID3D11RenderTargetView* all[3] = {rt, rt2, rt3}; g_ctx->OMSetRenderTargets(rt3 ? 3 : rt2 ? 2 : 1, all, nullptr);
             for (int e = 0; e < 2; ++e) {
                 g_ctx->UpdateSubresource(g_cb, 0, nullptr, &cb[e], 0, 0);
                 D3D11_VIEWPORT v{cb[e].rect[0], cb[e].rect[1], cb[e].rect[2], cb[e].rect[3], 0, 1}; g_ctx->RSSetViewports(1, &v);
@@ -424,10 +438,11 @@ static int resolve(XrSession ses, const XrCompositionLayerProjection* pr, const 
             }
             g_ctx->CopyResource(pb->tex, g_meas.tex); pb->busy = true; for (int k = 0; k < World::kLags; ++k) pb->have[k] = dok[k];
         }
-        pass(g_psR, g_hist[nw].rtv, mark ? g_mark.rtv : nullptr);
-        g_ctx->PSSetShaderResources(0, 4, none);
+        if (border) g_ctx->PSSetShaderResources(4, 1, &g_border[g_cur].srv);
+        pass(border ? g_psRA : g_psR, g_hist[nw].rtv, mark ? g_mark.rtv : nullptr, border ? g_border[nw].rtv : nullptr);
+        g_ctx->PSSetShaderResources(0, 5, none);
         ID3D11RenderTargetView* noRt = nullptr; g_ctx->OMSetRenderTargets(1, &noRt, nullptr);
-        ID3D11ShaderResourceView* in2[4] = {nullptr, nullptr, g_hist[nw].srv, mark ? g_mark.srv : nullptr}; g_ctx->PSSetShaderResources(0, 4, in2);
+        ID3D11ShaderResourceView* in2[4] = {nullptr, nullptr, g_hist[nw].srv, mark ? g_mark.srv : nullptr}; g_ctx->PSSetShaderResources(0, 4, in2); if (border) g_ctx->PSSetShaderResources(4, 1, &g_border[nw].srv);
         if (useMask && g_cfg.debug == 4) { const float pink[4] = {1, 0, 1, 1}; g_ctx->ClearRenderTargetView(out.rtv, pink); }     // debug 4: what is skipped
         pass(g_psS, out.rtv);
         g_ctx->ClearState(); g_cur = nw;
@@ -601,11 +616,12 @@ static void autoTest() {
 static void pullPicture(bool frame) {
     TaaShare* h = g_world.sh; if (!h || !h->picOn) return; static LONG64 last = 0; static int still = 0; static float part = 0;
     if (frame) { LONG64 n = h->count; if (n != last) { last = n; still = 0; } else if (still < 10) ++still; part = !n || still >= 10 ? 0.f : part < .95f ? part + .05f : 1.f; }
-    for (int i = 0; i < 5; ++i) g_cfg.pic[i] = h->pic[i] * part;
+    for (int i = 0; i < 5; ++i) { g_cfg.pic[i] = h->pic[i] * part; g_cfg.picOut[i] = h->picOut[i] * part; }
 }
 static void menuRequests() {
     TaaShare* h = g_world.sh; if (!h) return;
     if (LONG a = InterlockedExchange(&h->wantActive, 0)) if ((a == 2) != g_active) setActive(a == 2, "MENU");
+    if (LONG v = InterlockedExchange(&h->wantSharpOut, 0)) { g_cfg.sharpOut = (v - 1) / 1000.f; }
     if (LONG v = InterlockedExchange(&h->wantSharp, 0)) { g_cfg.sharp = (v - 1) / 1000.f; }
     pullPicture(true);
     h->active = g_active ? 2 : 1; h->noDepth = g_depSc == XR_NULL_HANDLE;

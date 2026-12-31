@@ -68,7 +68,7 @@ API bool FakePicture(const char* path) {      // software OpenGL into a bitmap
     int W = win.r - win.l, H = win.t - win.b; dc = CreateCompatibleDC(nullptr); BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), W, H, 1, 32, BI_RGB}; void* px; HBITMAP bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &px, nullptr, 0); SelectObject(dc, bm);
     SelectObject(dc, CreateFontA(-15, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY, 0, "Segoe UI")); PIXELFORMATDESCRIPTOR f{sizeof f, 1, PFD_DRAW_TO_BITMAP | PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA, 32};
     SetPixelFormat(dc, ChoosePixelFormat(dc, &f), &f); HGLRC g = wglCreateContext(dc); if (!wglMakeCurrent(dc, g)) return false; wglUseFontBitmapsA(dc, 0, 255, 1000);
-    glViewport(0, 0, W, H); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(win.l, win.r, win.b, win.t, -1, 1); glClearColor(.08f, .09f, .11f, 1); glClear(GL_COLOR_BUFFER_BIT); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glViewport(0, 0, W, H); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(win.l, win.r, win.b, win.t, -1, 1); glClearColor(.08f, .09f, .11f, 1); glClear(GL_COLOR_BUFFER_BIT); glEnable(GL_CULL_FACE); glFrontFace(GL_CW); glCullFace(GL_BACK); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     drawn.clear(); win.draw(&win, win.ref); glFinish(); GdiFlush(); bool clean = glGetError() == 0; wglMakeCurrent(nullptr, nullptr); wglDeleteContext(g); dc = nullptr;
     FILE* o = nullptr; fopen_s(&o, path, "wb"); if (!o) return false; BITMAPFILEHEADER h{0x4D42, (DWORD)(54 + W * H * 4), 0, 0, 54}; fwrite(&h, 14, 1, o); fwrite(&bi.bmiHeader, 40, 1, o); fwrite(px, 4, W * H, o); fclose(o); return clean;
 }
