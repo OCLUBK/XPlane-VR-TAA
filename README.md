@@ -60,7 +60,7 @@ Tweak your cockpit separately from the scenery outside, all from one view. Both 
 - Everything starts at 0, which gives the same picture as 1.3. "Reset picture" puts all five back to 0 and leaves your sharpness alone.
 - They change the whole picture in the headset, not the monitor, and only while TAA is on. If another add-on or script changes X-Plane's gamma or colours, the two add up, so you may want to switch that one off.
 - Less wasted work on some headsets. Your lenses can't show the corners of the image. If your headset software says which parts are hidden, TAA now skips them, which saves some GPU time. If it doesn't say, nothing changes.
-- Please note: I couldn't test that last part in a headset, because mine doesn't provide the information. It works in my simulated tests. If the edges of your view look rough or jagged, set `mask = 0` in `XPTAA\taa\taa.ini` (add the line if you kept your old file), restart X-Plane, and please tell me which headset you have.
+- Please note: Pimax's own OpenXR doesn't provide that information, so I couldn't test this in a headset when 1.4 came out. I have since tried it briefly through SteamVR's OpenXR, and the edges looked clean. If the edges of your view look rough or jagged, set `mask = 0` in `XPTAA\taa\taa.ini` (add the line if you kept your old file), restart X-Plane, and please tell me which headset you have.
 - In my tests the picture controls made no measurable difference to GPU time. Version 1.3 is still available if you prefer it.
 
 ## New in 1.3
@@ -121,11 +121,11 @@ To uninstall, delete the folder and change the two settings back.
 - If you use VectorXR's own sharpening as well, turn one of the two down, or the picture can look harsh.
 - One user reported good results with X-Plane's own sharpening off and this plugin's sharpness at 100%. That was before version 1.3, which needs less, so start lower.
 - The fix for see-through parts goes by how the picture moves, so it can miss plain areas such as clear sky, and may occasionally pick wrong on cockpit parts.
-- Skipping the hidden parts of the image (new in 1.4) hasn't been tested on a headset that provides that information.
+- Skipping the hidden parts of the image (new in 1.4) has only had a short test in a headset: my Pimax through SteamVR's OpenXR. The edges looked clean, and it skipped about 1% of the image. Other headsets may differ.
 
 ## Tested on
 
-**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. Versions 1.3 to 1.6 have been tested in the default Cessna 172, 1.5 in the default Cirrus SF50 as well, and 1.2 in the EC135. Earlier test versions of 1.5 also flew in the Thranda F33 Bonanza and the vFlyteAir Cessna 150, and test versions of 1.6 in the Thranda F33 Bonanza and the LevelUp 737-700. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
+**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. I also ran 1.6 briefly through SteamVR's OpenXR, without OFXR. Versions 1.3 to 1.6 have been tested in the default Cessna 172, 1.5 in the default Cirrus SF50 as well, and 1.2 in the EC135. Earlier test versions of 1.5 also flew in the Thranda F33 Bonanza and the vFlyteAir Cessna 150, and test versions of 1.6 in the Thranda F33 Bonanza and the LevelUp 737-700. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
 
 **Reported working by users:**
 
