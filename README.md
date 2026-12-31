@@ -4,7 +4,7 @@ Temporal anti-aliasing inside the headset.
 
 ![Illustration: jagged edges without TAA, smooth edges with VR TAA](docs/cover.png)
 
-**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.5.zip`). The green Code button gives you the source code, not the plugin.
+**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.5.1.zip`). The green Code button gives you the source code, not the plugin.
 
 ## What it does
 
@@ -18,6 +18,13 @@ VR only: it changes what you see in the headset. The monitor picture stays exact
 - Changes apply instantly and are saved
 - Commands you can assign to a button or key
 - Optional: works with VectorXR and OFXR Bridge frame generation. If one of them is switched on when X-Plane starts, TAA runs first and the generated frames are made from the cleaned-up image. Neither is required, and there is nothing to set up.
+
+## New in 1.5.1
+
+- Fixed: the FXAA, FSR and MSAA hint in the panel, and the same line in the report, could show an old setting. This happened if you changed it before entering VR, or if VR shares X-Plane's normal graphics settings. The picture was not affected.
+- If X-Plane is in VR but not set to OpenXR, the status line now tells you to choose OpenXR in X-Plane's VR Hardware settings, instead of "waiting for VR". SteamVR headsets work too, but X-Plane itself has to be set to OpenXR.
+- "Save report" now includes X-Plane's own log lines about FXAA, FSR and MSAA.
+- TAA itself is the same as in 1.5, so the picture and the GPU cost don't change.
 
 ## New in 1.5
 
@@ -72,7 +79,7 @@ In my tests at 4152 x 3334 per eye on an RTX 4090, it takes about 1.4 to 2.6 ms 
 
 ## Requirements
 
-- Windows and X-Plane 12, in VR through OpenXR
+- Windows and X-Plane 12, in VR through OpenXR (in X-Plane's VR Hardware settings, choose OpenXR, not SteamVR)
 - "Enable Depth Reprojection" turned ON in X-Plane's VR graphics settings. TAA needs the depth information and does nothing without it.
 - FXAA turned OFF is recommended
 - Tip for the cleanest picture: if your graphics card can handle it, try turning both FSR and MSAA OFF in X-Plane's VR graphics settings and let TAA do the smoothing. FSR draws the scene smaller and enlarges it, which can bring jagged edges back before TAA sees the picture. On my setup, FSR on with MSAA off gave jaggies, FSR with MSAA X2 gave none, and both off gave none and looked slightly better. FSR off means more work for the graphics card, so if your FPS drops too much, turn FSR back on and use MSAA X2. You may want a little more sharpness with FSR off.
@@ -104,7 +111,7 @@ To uninstall, delete the folder and change the two settings back.
 
 ## Tested on
 
-**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. Versions 1.3 to 1.5 have been tested in the default Cessna 172, 1.5 in the default Cirrus SF50 as well, and 1.2 in the EC135. Earlier test versions of 1.5 also flew in the Thranda F33 Bonanza and the vFlyteAir Cessna 150. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
+**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. Versions 1.3 to 1.5.1 have been tested in the default Cessna 172, 1.5 in the default Cirrus SF50 as well, and 1.2 in the EC135. Earlier test versions of 1.5 also flew in the Thranda F33 Bonanza and the vFlyteAir Cessna 150. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
 
 **Reported working by users:**
 
@@ -112,6 +119,7 @@ To uninstall, delete the folder and change the two settings back.
 - Quest 3 with VectorXR
 - Quest 3 with Virtual Desktop and an RTX 4070 Ti
 - Pimax Light
+- A Pimax Dream Air SLAM through SteamVR with VectorXR and an RTX 4090 (version 1.5)
 
 **Being looked into:** one user with an HP Reverb G2 (Oasis driver, SteamVR) and an RX 7900 XTX saw blurry scenery when moving their head in the EC135 helicopter. They tried a test version of 1.2 and found it much better. The rotor disc explains part of the blur, but the full cause isn't confirmed.
 

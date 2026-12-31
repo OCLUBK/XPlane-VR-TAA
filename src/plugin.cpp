@@ -78,6 +78,7 @@ static float g_from[5]; static DWORD g_fade = 0;    // changing sets takes three
 static Ref rSun; static std::string g_note; static DWORD g_noteAt = 0;
 static void *g_menu; static int iOn, iPanel, iStatus; static std::string g_tStatus;
 static LONG64 g_seen = 0; static DWORD g_seenAt = 0;
+static bool g_oxr = false, g_logRead = false;      // X-Plane's log shows a running OpenXR session; the log could be read
 enum { kToggle = 1, kSharper, kSofter, kPanel, kDayNight, kCmds = 5 };
 static void* g_cmd[kCmds];
 
@@ -177,13 +178,21 @@ static void setupOpenXR(bool first) {
     say(std::string("OpenXR set up: TAA") + (g_vector ? ", then VectorXR" : "") + (g_ofxr ? ", then OFXR" : ""));
 }
 // ---------------------------------------------------------------- menu
+static void readSettings();
+// In VR for ten seconds, no frames reach TAA and X-Plane never started OpenXR: it is set to SteamVR, where no OpenXR layer can load.
+static bool wrongRuntime(DWORD now, bool frames) {
+    static bool in = false, wrong = false; static DWORD since = 0, read = 0; if (!rVr || !GetI(rVr) || frames) { in = wrong = false; return false; }
+    if (!in) { in = true; since = read = now; } if (now - since < 10000 || now - read < 2000) return wrong;
+    read = now; readSettings(); return wrong = g_logRead && !g_oxr;
+}
 static void refresh() {
     if (!g_menu) return; LONG a = g_share->active; if (a && !g_share->wantActive) g_on = a == 2;
     Check(g_menu, iOn, g_on ? 2 : 1);
     LONG64 f = g_share->frames; DWORD now = GetTickCount(); if (f != g_seen) { g_seen = f; g_seenAt = now ? now : 1; }
-    const char* s = g_admin ? "Status: cannot load, X-Plane is running as administrator" : !a ? "Status: waiting for VR"
+    const bool run = g_seenAt && now - g_seenAt < 3000, wrong = wrongRuntime(now, run);
+    const char* s = g_admin ? "Status: cannot load, X-Plane is running as administrator" : wrong && (!a || g_on) ? "Not active: choose OpenXR in X-Plane's VR Hardware settings" : !a ? "Status: waiting for VR"
         : g_share->noDepth ? "Status: turn on Depth Reprojection in X-Plane's VR graphics settings" : !g_on ? "Status: off"
-        : g_seenAt && now - g_seenAt < 3000 ? (g_vector ? "Status: running, with VectorXR" : g_ofxr ? "Status: running, with OFXR" : "Status: running") : "Status: on, waiting for VR";
+        : run ? (g_vector ? "Status: running, with VectorXR" : g_ofxr ? "Status: running, with OFXR" : "Status: running") : "Status: on, waiting for VR";
     if (g_tStatus != s) { g_tStatus = s; SetName(g_menu, iStatus, s, 0); }
 }
 static void setSharp(int v) { g_sharp = v < 0 ? 0 : v > 1000 ? 1000 : v; InterlockedExchange(&g_share->wantSharp, g_sharp + 1); }
@@ -223,17 +232,19 @@ static void setLook(int i) {        // pressing the one in use brings back what 
     for (int k = 0; k < 5; ++k) setPic(k, v[k]); save();
 }
 static std::wstring logPath() { char s[1024]{}; if (SysPath) SysPath(s); wchar_t w[1024]{}; MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 1024); return std::wstring(w) + L"Log.txt"; }
-// X-Plane's log has its FSR and MSAA settings: at start the monitor's are read, then the VR ones. A change made while the VR session runs is a VR one.
+// X-Plane's log has its FSR, MSAA and FXAA settings: at start the monitor's are read, then the VR ones. After that it logs each value it puts to use, also the VR ones just
+// before the VR session starts. So what is in use when the session starts, and every change until it ends, is a VR setting.
 static void readSettings() {
-    static long long at = 0; static std::string rest; static bool vr = false; static int seen[3] = {}; FILE* f = _wfsopen(logPath().c_str(), L"rb", _SH_DENYNO); if (!f) return;
-    _fseeki64(f, 0, SEEK_END); if (_ftelli64(f) < at) { at = 0; rest.clear(); g_fsr = g_msaa = g_fxaa = -1; vr = false; seen[0] = seen[1] = seen[2] = 0; } _fseeki64(f, at, SEEK_SET);
+    static long long at = 0; static std::string rest; static bool& vr = g_oxr; static int seen[3] = {}, use[3] = {-1, -1, -1}; int* const val[3] = {&g_fsr, &g_msaa, &g_fxaa}; FILE* f = _wfsopen(logPath().c_str(), L"rb", _SH_DENYNO); if (!f) return;
+    _fseeki64(f, 0, SEEK_END); if (_ftelli64(f) < at) { at = 0; rest.clear(); g_fsr = g_msaa = g_fxaa = -1; vr = false; for (int i = 0; i < 3; ++i) { seen[i] = 0; use[i] = -1; } } _fseeki64(f, at, SEEK_SET);
     char b[16384]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) {
-        at += n; rest.append(b, n); size_t p = 0, e;
+        g_logRead = true; at += n; rest.append(b, n); size_t p = 0, e;
         while ((e = rest.find('\n', p)) != std::string::npos) {
             std::string l = rest.substr(p, e - p); p = e + 1;
-            if (l.find("I/OXR: Session started") != std::string::npos) vr = true; else if (l.find("I/OXR: Shutting down HMD") != std::string::npos) vr = false; size_t q = l.find("I/REN: Setting |"); if (q == std::string::npos) continue;
-            int* v = l.find("|FSR quality level ", q) != std::string::npos ? &g_fsr : l.find("|HDR anti-aliasing ", q) != std::string::npos ? &g_msaa : l.find("|Enable FXAA ", q) != std::string::npos ? &g_fxaa : nullptr; if (!v) continue;
-            size_t s = l.find(" set to ", q), r = l.find(" read from prefs as ", q); if (s != std::string::npos) { if (vr) *v = atoi(l.c_str() + s + 8); } else if (r != std::string::npos && ++seen[v == &g_msaa ? 1 : v == &g_fxaa ? 2 : 0] == 2) *v = atoi(l.c_str() + r + 20);
+            if (l.find("I/OXR: Session started") != std::string::npos) { vr = true; for (int i = 0; i < 3; ++i) if (use[i] >= 0) *val[i] = use[i]; } else if (l.find("I/OXR: Shutting down HMD") != std::string::npos) vr = false; size_t q = l.find("I/REN: Setting |"); if (q == std::string::npos) continue;
+            int k = l.find("|FSR quality level ", q) != std::string::npos ? 0 : l.find("|HDR anti-aliasing ", q) != std::string::npos ? 1 : l.find("|Enable FXAA ", q) != std::string::npos ? 2 : -1; if (k < 0) continue;
+            size_t s = l.find(" set to ", q), r = l.find(" read from prefs as ", q); if (s != std::string::npos) { use[k] = atoi(l.c_str() + s + 8); if (vr) *val[k] = use[k]; }
+            else if (r != std::string::npos) { int x = atoi(l.c_str() + r + 20); if (++seen[k] == 1) use[k] = x; else if (seen[k] == 2) *val[k] = x; }
         }
         rest.erase(0, p); if (rest.size() > 65536) rest.clear();
     }
@@ -252,7 +263,7 @@ static void onMenu(void*, void* item) { act((int)(INT_PTR)item); }
 static int onCmd(void*, int phase, void* what) { if (phase == 0) act((int)(INT_PTR)what); return 0; }
 
 // ---------------------------------------------------------------- report for problem posts
-static const char* const kVersion = "1.5";
+static const char* const kVersion = "1.5.1";
 static std::string lower(std::string s) { for (char& c : s) if (c >= 'A' && c <= 'Z') c += 32; return s; }
 static void hide(std::string& t, const std::string& what, const char* with) {
     if (what.size() < 3) return; std::string w = lower(what), l = lower(t); size_t p = 0, n = strlen(with); while ((p = l.find(w, p)) != std::string::npos) { t.replace(p, w.size(), with); l.replace(p, w.size(), with); p += n; }
@@ -271,8 +282,8 @@ static void saveReport() {
     std::string o = std::string("VR TAA report\nVR TAA ") + kVersion + "\n" + g_tStatus + "\nAircraft: " + text("sim/aircraft/view/acf_ui_name") + " (" + text("sim/aircraft/view/acf_ICAO") + ")\nView: " + (GetI(rExt) ? "outside" : "cockpit") + "\n";
     readSettings(); auto num = [](int v) { return v < 0 ? std::string("unknown") : std::to_string(v); }; o += "X-Plane's VR settings: FSR " + num(g_fsr) + ", MSAA " + num(g_msaa) + ", FXAA " + num(g_fxaa) + " (0 = off)\nPicture:";
     for (int v : g_pic[g_set]) o += " " + std::to_string(v); o += std::string(g_set ? " (night" : " (day") + (g_pic == g_sets[1] ? ", this aircraft only)\n" : ", all aircraft)\n"); int n = 0;
-    o += "\n--- X-Plane Log.txt, only the lines about VR TAA and OpenXR layers\n";
-    for (auto& s : lines(readFile(logPath()))) if (++n == 1 || s.find("Vulkan Device ") != std::string::npos || s.find("XR_APILAYER") != std::string::npos || s.find("[XPTAA]") != std::string::npos) o += s + "\n";
+    o += "\n--- X-Plane Log.txt, only the lines about VR TAA, OpenXR layers and the FSR, MSAA and FXAA settings\n";
+    for (auto& s : lines(readFile(logPath()))) if (++n == 1 || s.find("Vulkan Device ") != std::string::npos || s.find("XR_APILAYER") != std::string::npos || s.find("[XPTAA]") != std::string::npos || s.find("I/REN: Settings for profile") != std::string::npos || s.find("Setting |FSR quality level ") != std::string::npos || s.find("Setting |HDR anti-aliasing ") != std::string::npos || s.find("Setting |Enable FXAA ") != std::string::npos || s.find("I/OXR: Session started") != std::string::npos || s.find("I/OXR: Shutting down HMD") != std::string::npos) o += s + "\n";
     o += "\n--- taa.ini\n"; for (auto& s : lines(readFile(g_home + L"\\taa\\taa.ini"))) if (!s.empty() && s[0] != ';') o += s + "\n";
     std::vector<std::string> l = lines(readFile(g_home + L"\\taa\\taa.log")); o += "\n--- taa.log\n"; bool gap = false;
     { std::vector<std::string> k; size_t left = 0; for (auto& s : l) left += s.find("  SETTINGS:") != std::string::npos; for (auto& s : l) { if (s.find("  SETTINGS:") != std::string::npos && left-- > 3) continue; k.push_back(s); } l.swap(k); }      // one line per slider move: the last three will do

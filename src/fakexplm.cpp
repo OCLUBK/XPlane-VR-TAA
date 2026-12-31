@@ -13,7 +13,8 @@ static float sun = 20; API void FakeSun(float d) { sun = d; }
 API float XPLMGetDataf(void* r) { return strstr((char*)r, "position/psi") ? 270.f : strstr((char*)r, "size_z") ? 9.f : strstr((char*)r, "sun_pitch") ? sun : 2.f; }
 API int XPLMGetDatab(void* r, void* o, int, int n) { if (strstr((char*)r, "acf_ui_name")) strcpy_s((char*)o, n, "Test Plane"); return 10; }
 API void XPLMGetSystemPath(char* p) { strcpy(p, "fakesim\\"); }
-API int XPLMGetDatai(void*) { return 1; }
+static int vr = 1; API void FakeVr(int on) { vr = on; }
+API int XPLMGetDatai(void* r) { return r && !strcmp((const char*)r, "sim/graphics/VR/enabled") ? vr : 1; }
 static char plane[512] = "C:\\X-Plane 12\\Aircraft\\Laminar Research\\Cessna 172 SP\\Cessna_172SP.acf"; API void FakePlane(const char* p) { strcpy(plane, p); }
 API void XPLMGetNthAircraftModel(int, char* f, char* p) { strcpy(p, plane); const char* s = strrchr(plane, 92); strcpy(f, s ? s + 1 : plane); }
 API void* XPLMCreateFlightLoop(Desc* d) { g = *d; return &g; }
