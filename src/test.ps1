@@ -38,13 +38,15 @@ if ($PluginOnly) { $cases = @() }
 # At normal rights (the OpenXR loader ignores layers otherwise), with the real loader and a stand-in headset. Each run has its own folder, so they run side by side.
 $ld = 'C:\Program Files (x86)\Steam\steamapps\common\SteamVR\bin\win64\openxr_loader.dll'; $vj = 'C:\Program Files\VectorXR\vectorxr-layer\XR_APILAYER_DIENERTECH_VECTORXR.json'; $oj = "$root\test\order\XR_APILAYER_OFXRBridge.json"
 $runs = @('none'); if (Test-Path $vj) { $runs += 'real', "off `"$vj`"" } else { 'VectorXR is not installed: its runs are skipped' }; if (Test-Path $oj) { $runs += "ofxr `"$oj`"" } else { 'no OFXR manifest in test\order: its run is skipped' }
+# Something in the way at start: VR must still start. "admin" runs from here, so this window has to be an administrator's.
+$blocks = @('blocked-nodll', 'blocked-baddll', 'blocked-write', 'blocked-ini'); if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')) { $blocks += 'blocked-admin' } else { 'not an administrator window: the blocked-admin run is skipped' }; $runs += $blocks
 foreach ($x in $runs) {
-    $w = "$root\test\plugin-$($x.Split(' ')[0])"; $h = "$w\XPTAA"; New-Item -ItemType Directory -Force "$h\64", "$h\taa", "$w\localdata" | Out-Null       # localdata: VectorXR's settings and logs for the test, not your own
+    $w = "$root\test\plugin-$($x.Split(' ')[0])"; $b = if ($x -like 'blocked-*') { $x.Substring(8) } else { '' }; $m = if ($b) { 'none' } else { $x }; $h = "$w\XPTAA"; New-Item -ItemType Directory -Force "$h\64", "$h\taa", "$w\localdata" | Out-Null       # localdata: VectorXR's settings and logs for the test, not your own
     Remove-Item "$w\out.txt" -ErrorAction SilentlyContinue; Copy-Item "$root\test\plugintest.exe", "$root\test\XPLM_64.dll" $w -Force; Copy-Item "$root\bin\XPTAA.xpl" "$h\64\win.xpl" -Force; Copy-Item "$root\bin\taa.dll" "$h\taa" -Force; Remove-Item "$h\taa\aircraft.ini" -ErrorAction SilentlyContinue
     [regex]::Replace([IO.File]::ReadAllText("$root\bin\taa.ini"), "(?m)^sharpness = \S+", "sharpness = 0.385") -replace "(?m)^sharpness_outside = \S+", "sharpness_outside = 0.385" -replace "(?m)^debug = \S+", "debug = 3" | Set-Content "$h\taa\taa.ini" -Encoding ascii   # known starting point
     $old = $x -like 'ofxr*'; if ($old) { (Get-Content "$h\taa\taa.ini") -notmatch '^(sharpness|outside|night_outside|picture)_' | Set-Content "$h\taa\taa.ini" -Encoding ascii }      # this run starts with a settings file from 1.5.1
-    "@cd /d `"$w`"", "@set NO_OUT=$(if ($old) { 1 })", "@set XR_RUNTIME_JSON=$root\test\order\runtime.json", "@set OFXR_BRIDGE_PROFILE_DIR=$root\test\order\profiles", "@set LOCALAPPDATA=$w\localdata", "@plugintest.exe `"$h`" `"$ld`" $x > out.txt 2>&1", "@echo finished >> out.txt" | Set-Content "$w\run.cmd" -Encoding ascii
-    explorer.exe "$w\run.cmd"
+    "@cd /d `"$w`"", "@set NO_OUT=$(if ($old) { 1 })", "@set XR_RUNTIME_JSON=$root\test\order\runtime.json", "@set OFXR_BRIDGE_PROFILE_DIR=$root\test\order\profiles", "@set LOCALAPPDATA=$w\localdata", "@set BLOCKED=$b", "@`"$w\plugintest.exe`" `"$h`" `"$ld`" $m > out.txt 2>&1", "@echo finished >> out.txt" | Set-Content "$w\run.cmd" -Encoding ascii
+    if ($b -eq 'admin') { Start-Process cmd.exe -ArgumentList '/c', "`"$w\run.cmd`"" -WindowStyle Hidden } else { explorer.exe "$w\run.cmd" }
 }
 $jobs = foreach ($c in $cases) {
     $d = "$root\test\$($c.n)"; New-Item -ItemType Directory -Force $d | Out-Null

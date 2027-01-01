@@ -681,7 +681,7 @@ static XrResult XRAPI_CALL h_EndFrame(XrSession s, const XrFrameEndInfo* ei) {
             for (auto* b = (const XrBaseInStructure*)pr->views[0].next; b; b = b->next)
                 if (b->type == XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR) g_depSc = ((const XrCompositionLayerDepthInfoKHR*)b)->subImage.swapchain;
             static bool warned = false;
-            if (!warned && g_depSc == XR_NULL_HANDLE) { warned = true; logf("WARNING: X-Plane sent no depth. Start it with the launcher so the depth setting is on."); }
+            if (!warned && g_depSc == XR_NULL_HANDLE) { warned = true; logf("WARNING: X-Plane sent no depth. Turn on Enable Depth Reprojection in X-Plane's VR graphics settings. If it is on already, another OpenXR layer may be removing the depth."); }
         }
         for (auto& c : g_chains) flushHeld(c.first, c.second);
         hotkeys(); menuRequests(); autoTest(); if (++g_endCount % 30 == 0) { int was = g_cfg.enabled; loadCfg(); pullPicture(false); if (g_cfg.enabled != was) g_active = g_cfg.enabled != 0; }

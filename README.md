@@ -2,9 +2,9 @@
 
 Temporal anti-aliasing inside the headset.
 
-![Illustration: jagged edges without TAA, smooth edges with VR TAA](docs/cover.png)
+![VR TAA for X-Plane 12: the new panel over an X-Plane sunset, and a simulated comparison of a wing strut with jagged edges and smooth edges](docs/cover.png)
 
-**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.6.zip`). The green Code button gives you the source code, not the plugin.
+**[Download the plugin](https://github.com/OCLUBK/XPlane-VR-TAA/releases/latest)** (`XPTAA-VR-TAA-1.7.zip`). The green Code button gives you the source code, not the plugin.
 
 ## What it does
 
@@ -14,16 +14,31 @@ It works in the cockpit and in flight. The plugin tracks both your head and the 
 
 VR only: it changes what you see in the headset. The monitor picture stays exactly as X-Plane draws it when you fly without VR, and none of X-Plane's own settings are changed.
 
-- On/off, sharpness and picture controls in a floating panel that stays open in VR, with separate settings for the cockpit and the scenery outside, separate picture settings for day and night, ready-made pictures, and pictures for single aircraft
+- On/off, sharpness and picture controls in a floating panel that stays open in VR, with a simple and an advanced mode, separate settings for the cockpit and the scenery outside, separate picture settings for day and night, ready-made pictures, and pictures for single aircraft
 - Changes apply instantly and are saved
 - Commands you can assign to a button or key
 - Optional: works with VectorXR and OFXR Bridge frame generation. If one of them is switched on when X-Plane starts, TAA runs first and the generated frames are made from the cleaned-up image. Neither is required, and there is nothing to set up.
 
+## New in 1.7
+
+A new panel: simple if you want quick changes, advanced if you want full control.
+
+![The VR TAA 1.7 panel in Simple and Advanced mode, with numbered explanations of every control](docs/panel-guide.png)
+
+- Simple and Advanced. Simple has three things: on/off, a look and one sharpness slider. Advanced has everything. You switch at the top of the panel, and it remembers your choice. The first time it opens in Simple, unless your cockpit and outside already have separate settings.
+- Easier to use with a VR pointer. In Advanced you press a tile, such as Shadows, and two long sliders appear: one for the cockpit, one for outside. Buttons are bigger, - and + buttons make small changes easy, and a white outline shows what you are pointing at.
+- Colors you can see in the headset. Cockpit is amber and outside is blue, on a lighter background instead of almost black.
+- Each setting has its own Link button. You can link brightness and keep vibrance separate, for example. In 1.6, one button linked everything. "Link all" on the Look tile links the five picture settings together.
+- Presets are now called looks, and there is a new one: Original, which keeps X-Plane's own colors. In Simple, a look and the sharpness count for both the cockpit and outside.
+- Fixed: VR didn't start at all if X-Plane was run as administrator with the plugin installed, or if `taa.dll` was missing or damaged, for example because a virus scanner removed it. VR now starts, but without TAA, and the panel says why. TAA itself still needs X-Plane to run normally.
+- Fixed: in rare cases a changed setting wasn't saved, or settings you had added to `taa.ini` by hand were lost, if another program had the file open at that moment. The plugin now waits and tries again.
+- Fixed: closing the panel while holding a slider lost that change the next time you started X-Plane.
+- Fixed: if the plugin couldn't write its files when X-Plane started, the status only said "waiting for VR". It now tells you to restart X-Plane.
+- TAA itself is the same as in 1.6, so with the same settings the picture and the GPU cost don't change.
+
 ## New in 1.6
 
 Tweak your cockpit separately from the scenery outside, all from one view. Both sets of sliders sit next to each other in one floating panel, so you can easily balance the two in VR while you look at the result.
-
-![The VR TAA 1.6 panel, with numbered explanations of every control](docs/panel-guide.png)
 
 - Separate settings for the cockpit and the scenery outside. Sharpness, brightness, contrast, shadows, highlights and vibrance each have a Cockpit and an Outside slider. For example, you can have crisp gauges and softer scenery, or a brighter cockpit without washing out the sky.
 - New panel with both sides next to each other, each with its own ready-made pictures, and wider sliders that are easier to grab in VR.
@@ -97,7 +112,7 @@ In my tests at 4152 x 3334 per eye on an RTX 4090, it takes about 1.4 to 3 ms of
 - "Enable Depth Reprojection" turned ON in X-Plane's VR graphics settings. TAA needs the depth information and does nothing without it.
 - FXAA turned OFF is recommended
 - Tip for the cleanest picture: if your graphics card can handle it, try turning both FSR and MSAA OFF in X-Plane's VR graphics settings and let TAA do the smoothing. FSR draws the scene smaller and enlarges it, which can bring jagged edges back before TAA sees the picture. On my setup, FSR on with MSAA off gave jaggies, FSR with MSAA X2 gave none, and both off gave none and looked slightly better. FSR off means more work for the graphics card, so if your FPS drops too much, turn FSR back on and use MSAA X2. You may want a little more sharpness with FSR off.
-- X-Plane must NOT be run as administrator, because OpenXR ignores add-on layers then
+- X-Plane must NOT be run as administrator, because OpenXR ignores add-on layers then. VR still works, but without TAA.
 
 ## Install
 
@@ -125,7 +140,7 @@ To uninstall, delete the folder and change the two settings back.
 
 ## Tested on
 
-**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. I also ran 1.6 briefly through SteamVR's OpenXR, without OFXR. Versions 1.3 to 1.6 have been tested in the default Cessna 172, 1.5 in the default Cirrus SF50 as well, and 1.2 in the EC135. Earlier test versions of 1.5 also flew in the Thranda F33 Bonanza and the vFlyteAir Cessna 150, and test versions of 1.6 in the Thranda F33 Bonanza and the LevelUp 737-700. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
+**By me:** X-Plane 12.4.4, a Pimax headset with Pimax's OpenXR, an RTX 4090 and Windows 11, with OFXR Bridge 0.5.1. I also ran 1.6 briefly through SteamVR's OpenXR, without OFXR. Versions 1.3 to 1.7 have been tested in the default Cessna 172, 1.5 in the default Cirrus SF50 as well, and 1.2 in the EC135. Earlier test versions of 1.5 also flew in the Thranda F33 Bonanza and the vFlyteAir Cessna 150, and test versions of 1.6 in the Thranda F33 Bonanza and the LevelUp 737-700. VectorXR 0.22.0 was only tested with version 1.1 (a short flight).
 
 **Reported working by users:**
 
@@ -161,7 +176,7 @@ You need the Visual Studio 2022 C++ Build Tools. Run `src\build.ps1`, then copy:
 - `bin\taa.dll` to `XPTAA\taa\taa.dll`
 - `bin\taa.ini` to `XPTAA\taa\taa.ini`
 
-`src\test.ps1` runs the tests without a headset or X-Plane. The plugin test uses the OpenXR loader from SteamVR's default folder. The VectorXR checks run if VectorXR is installed and switched on. The OFXR check runs if you put its manifest, with a full library path, in `test\order\XR_APILAYER_OFXRBridge.json`.
+`src\test.ps1` runs the tests without a headset or X-Plane. The plugin test uses the OpenXR loader from SteamVR's default folder. Tests named `blocked` check that VR still starts when something is in the way; the administrator one only runs from an administrator window. The VectorXR checks run if VectorXR is installed and switched on. The OFXR check runs if you put its manifest, with a full library path, in `test\order\XR_APILAYER_OFXRBridge.json`.
 
 | File | What it does |
 |---|---|

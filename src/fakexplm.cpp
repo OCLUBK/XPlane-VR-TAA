@@ -56,6 +56,12 @@ API int XPLMGetWindowIsVisible(void*) { return winOpen && win.vis; }
 API void XPLMSetWindowPositioningMode(void*, int m, int) { winMode = m; }
 API void XPLMSetWindowTitle(void*, const char*) {}
 API void XPLMSetWindowResizingLimits(void*, int, int, int, int) {}
+API void XPLMSetWindowGeometry(void*, int l, int t, int r, int b) { win.l = l; win.t = t; win.r = r; win.b = b; }
+API int XPLMWindowIsInVR(void*) { return winMode == 5; }
+static bool stuck = false; API void FakeStuck(bool s) { stuck = s; }
+API void XPLMSetWindowGeometryVR(void*, int w, int h) { if (stuck) return; win.r = win.l + w; win.b = win.t - h; }
+API int FakeSize() { return (win.r - win.l) * 10000 + win.t - win.b; }
+API void FakeHover(int x, int y) { ((int (*)(void*, int, int, void*))win.cursor)(&win, win.l + x, win.t - y, win.ref); }
 API void XPLMGetScreenBoundsGlobal(int* l, int* t, int* r, int* b) { *l = 0; *t = 1080; *r = 1920; *b = 0; }
 API void XPLMSetGraphicsState(int, int, int, int, int, int, int) {}
 API float XPLMMeasureString(int, const char* s, int n) { SIZE z{}; if (dc) GetTextExtentPoint32A(dc, s, n, &z); return (float)z.cx; }
